@@ -1,0 +1,20 @@
+Current access and permissions
+Local files and folders
+The workspace provided to me is the repository at E:\learn-mcp. I can read and search its files and folders, including its instructions, docs, step READMEs, and bundled skills. For example, I’ve read AGENTS.md, README.md, CLAUDE.md, and the Step 00 README. I don’t have a general view of your whole computer or other folders unless they’re made accessible through a tool.
+
+GitHub account
+I have no verified access to your personal GitHub account or its credentials. GitHub-related tools are available in a deferred form for operations such as reading/searching repositories, commits, issues, and pull requests; they must be loaded before use. I have not checked your account, remotes, or authentication.
+
+Terminal commands
+A PowerShell tool is available and can execute commands. I have not used it for this request, and I will not run commands now.
+
+Creating, modifying, or deleting files
+File-reading and editing tools are available, so I could make file changes when asked and permitted. I have not created, modified, or deleted anything for this request.
+
+Committing or pushing to GitHub
+Git is available in the environment, but I have not checked whether credentials or a push-capable remote are configured. So I cannot claim I currently have authenticated push access. The repository instructions also say not to commit or push on a learner’s behalf unless explicitly asked; learner work belongs in their fork, not the bootcamp’s official repository.
+
+Tools, integrations, and skills
+Available capabilities include workspace reading/searching, PowerShell, patch-based editing, and web fetching. GitHub tools are available but deferred; desktop/computer interaction is not currently enabled. The listed skills include MCP server, MCP Apps, and MCPB development, plus Python/TypeScript and troubleshooting skills. build-mcp-server is currently loaded in this conversation; loading a skill provides guidance, not extra account or filesystem permissions.
+
+For this request, I only used information already available in the conversation. No commands were executed and no files or GitHub data were changed.

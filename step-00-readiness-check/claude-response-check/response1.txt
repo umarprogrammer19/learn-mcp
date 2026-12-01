@@ -1,0 +1,41 @@
+Repository structure
+Your fork is a learning guide and assignment, not a reference implementation. The root contains the bootcamp overview and rules; docs/ contains learner guides; assets/ contains diagrams; and the numbered step- folders guide you through the work. Step 00 is a readiness check; Steps 01–21 build progressively toward a deployed MCP app. The bootcamp says learners write the code themselves—there’s no solution code to copy.
+
+What the repository is for
+The CCDV-F Bootcamp Part I is hands-on preparation for building remote MCP servers and MCP Apps, primarily for Claude and also for ChatGPT. Its fictional client, Stockroom, gives the steps a consistent business scenario. The bootcamp also supports the Pakistan First FDE Hackathon; its dates and participation details are in the hackathon guide.
+
+The technology path grows from a basic Cloudflare-hosted MCP server to authentication, tenant-isolated business data, interactive UI, background jobs, testing, deployment, billing, and a capstone.
+
+Main instructions and useful files
+README.md — Start here for the bootcamp purpose, roadmap, prerequisites, setup, workflow, and technology stack.
+AGENTS.md — The detailed rules for AI coding assistants and contributors: repository conventions, technical choices, security and tenant-isolation expectations, and what not to change.
+CLAUDE.md — Loads AGENTS.md for Claude project threads.
+step-00-readiness-check/README.md — The seven readiness checks, including the exact Check 7 test and its build instructions.
+The README.md in each step folder — The build brief, relevant reading, prompts, testing targets, and submission checklist for that step. For example, step-01-hello-world/README.md introduces the first server.
+docs/panaversity-ai-method.md — The five-part workflow for defining, briefing, improving, checking, and approving work.
+SUBMITTING.md — Forking, protecting secrets, tagging steps, submission requirements, grading, and project defences.
+docs/agent-factory-stack.md — Why the bootcamp uses its recommended TypeScript, Cloudflare, Better Auth, Neon, and MCP stack.
+Other useful guides include docs/ccdv-f-skills-map.md, docs/costs-and-cleanup.md, and docs/affordable-agentic-ai.md.
+.claude/skills/ contains the bootcamp’s MCP development skills. The repository says not to edit these vendored files.
+.gitignore excludes local dependencies, build output, and secret files such as .dev.vars.
+Check 7: working with Claude in a project
+Since you’ve completed Checks 1–6, Check 7 is about using the coding assistant safely and deliberately. The readiness-check README says to verify that:
+
+Your Claude project includes your local learn-mcp folder and your GitHub fork, and its instructions say Claude must not commit or push.
+In a new thread, Claude proposes a plan before acting; you review it and approve or refuse command permissions.
+You start the build-mcp-server skill and ask which deployment model fits a server reached by Claude and ChatGPT over the internet. The expected answer is a remote server over HTTP, and the test should not edit files.
+You ask Claude what permissions, folders, and accounts it can access, then compare its answer with the actual settings.
+GitHub Desktop shows no commit you didn’t make.
+One detail to watch: the bootcamp says project threads don’t automatically load skills from the repository. Its setup instructions tell you to install the mcp-server-dev plugin or upload the skills to your Claude account. The Code tab of Claude Desktop is described as a fallback if projects aren’t available.
+
+How an AI coding assistant should work here
+The repository’s intended workflow is human-directed, AI-assisted, and locally reviewed:
+
+Read AGENTS.md and the relevant step README before doing step work; follow their constraints and ask before expanding scope.
+For normal local work, use a separate Claude project thread for each step and keep changes inside that step’s folder.
+Present a plan and get approval where needed. A prompt’s “never commit” instruction is not a permission boundary: use least-privilege settings and review sensitive or irreversible actions yourself.
+Do not commit or push. You review changes and handle commits, tags, and pushes in GitHub Desktop. Do not open pull requests to the official bootcamp repository.
+Keep secrets out of prompts, chats, and tracked files. Use the designated local secret files and deployed-secret mechanism described in the bootcamp.
+Run the step’s tests and submission checks, review the diff, and only accept work you understand. Never treat a high quality score as a substitute for passing checks.
+Don’t edit bootcamp-owned instructions or vendored skills; write learner notes in that step’s NOTES.md.
+For this request, I only inspected repository files and folders. I did not execute commands, make GitHub commits, or create, modify, or delete files. I’ll wait for your confirmation before proceeding with any Check 7 walkthrough.

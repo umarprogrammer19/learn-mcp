@@ -1,0 +1,11 @@
+Recommendation: Remote MCP server over Streamable HTTP
+1. Deployment model
+Host the server as a remote service, reachable at a public HTTPS URL, using MCP Streamable HTTP. For this bootcamp, the standard target is a Cloudflare Worker serving MCP at /mcp.
+
+2. Why it fits
+Claude and ChatGPT both need to reach your server over the internet. A hosted server lets both clients use the same deployment, avoids requiring users to install or run a local process, and lets you manage updates centrally. Local stdio or MCPB is better suited to servers that must access a user’s computer or desktop apps.
+
+3. How the clients connect
+Deploy the server and configure its URL as a custom MCP connector/server in Claude and ChatGPT. Each client sends MCP requests to that endpoint and receives the server’s available tools and results. If the server requires sign-in, configure an appropriate authorization flow as well.
+
+I used the build-mcp-server skill’s recommendation and the bootcamp’s deployment conventions. I did not create or modify files or execute commands.
