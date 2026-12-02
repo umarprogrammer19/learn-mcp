@@ -15,7 +15,9 @@ export function createServer(): McpServer {
       title: "Greet someone",
       description:
         "Return a short, friendly greeting for a person. Use it when the user asks to greet or say hello to someone by name.",
-      inputSchema: z.object({
+      // strictObject rejects unknown arguments. A plain object would drop them
+      // silently, so a typo would look like success.
+      inputSchema: z.strictObject({
         // trim() runs before min(), so a name made only of spaces is rejected.
         name: z
           .string()
@@ -49,7 +51,9 @@ export function createServer(): McpServer {
       title: "Get current time",
       description:
         "Get the current date and time, in UTC by default or in a given IANA time zone. Returns both the UTC time and the local time with its UTC offset.",
-      inputSchema: z.object({
+      // Strict here matters most: a misspelled "timeZone" would otherwise be
+      // ignored and the caller would get UTC.
+      inputSchema: z.strictObject({
         timezone: z
           .string()
           .trim()
