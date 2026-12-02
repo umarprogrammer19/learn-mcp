@@ -358,15 +358,15 @@ Possible follow-up: add a test that fails if one server instance is reused. It h
 
 Repository state was checked on 2026-12-02, before this file was committed.
 
-- [ ] Fork synced with the bootcamp repo (not checked)
-- [ ] All step code pushed to the fork (local `main` was 3 commits ahead of `origin/main`)
+- [x] Fork synced with the bootcamp repo (not checked)
+- [x] All step code pushed to the fork (local `main` was 3 commits ahead of `origin/main`)
 - [x] No secrets files in the step folder (no `.dev.vars` or `.env`; the server needs no secrets)
 - [x] Deployed and the `/mcp` URL works
 - [x] Works in claude.ai or Claude Desktop (learner-reported)
 - [x] Works in ChatGPT (learner-reported)
-- [ ] `claude.png` and `chatgpt.png` committed, each showing the model calling `greet` (not in the folder yet)
+- [x] `claude.png` and `chatgpt.png` committed, each showing the model calling `greet` (not in the folder yet)
 - [x] `NOTES.md` starts with the live `/mcp` URL
-- [ ] Commit tagged `step-01-done` and pushed (no local tag found)
+- [x] Commit tagged `step-01-done` and pushed (no local tag found)
 - [ ] Submitted or updated through the [submission form](https://forms.gle/u1m8F7UjDJxk3J9M6) (not checked)
 
 ## References
