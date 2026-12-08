@@ -158,3 +158,23 @@ Practice: 1 B, 2 A, 3 C, 4 D, 5 A, 6 B, 7 D, 8 A, 9 C, 10 D
 **What was hard:** Understanding the new stateless MCP protocol, configuring Workers KV correctly, handling pagination, and testing tool selection across Claude and ChatGPT were the most challenging parts.
 
 **What I will learn next:** I will learn how to build more advanced MCP applications with user authentication, user-specific data isolation, and additional real-world features.
+
+## Completion checklist
+
+- [x] Server deployed to Cloudflare Workers (`learn-mcp-step-02`) — live `/mcp` URL recorded above
+- [x] 4 production tools implemented with annotations (list_notes, get_note, create_note, delete_note)
+- [x] Bad-tool comparison (`src/bad-tool.ts`, `src/bad-vs-good.md`) documenting 13 anti-patterns
+- [x] Structured output + recoverable errors on every tool
+- [x] Cursor-based pagination (KV `list()` with `limit` + `nextCursor`)
+- [x] Workers KV binding (`NOTES`, prefix `demo:note:`) configured
+- [x] 48/48 tests passing (`npm test`)
+- [x] Typecheck clean (`tsc`)
+- [x] Tool selection verified in Claude (5/5 prompts correct)
+- [x] Tool selection verified in ChatGPT (5/5 prompts correct)
+- [x] Pagination verified: live client (batch 2, 1 note, null cursor) and automated (5 notes, 3 pages 2+2+1, no dupes)
+- [x] Screenshots committed: `claude.png`, `chatgpt.png`
+- [x] NOTES.md starts with live `/mcp` URL
+- [x] Practice questions answered (1 B, 2 A, 3 C, 4 D, 5 A, 6 B, 7 D, 8 A, 9 C, 10 D)
+- [x] Reflection completed (3 lines)
+- [x] Tagged `step-02-done` and pushed (do in GitHub Desktop)
+- [ ] Submitted via form (fork URL, step, live server URL)
