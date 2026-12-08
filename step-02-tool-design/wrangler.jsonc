@@ -1,0 +1,17 @@
+{
+	// Lets your editor check and autocomplete this file.
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	// Each step is its own Worker, so earlier steps stay live while they are graded.
+	"name": "learn-mcp-step-02",
+	"main": "src/index.ts",
+	// The day this step was created. From 2026-08-04, Node.js compatibility is on
+	// by default, so there is no nodejs_compat flag.
+	"compatibility_date": "2026-12-08",
+	"kv_namespaces": [
+		{
+			"binding": "NOTES",
+			"id": "fdcadac9b63b4d7cb31038fb60f7b2bb",
+			"preview_id": "32d1c66f57ab40c2a2074b2473435dab"
+		}
+	]
+}
