@@ -1,0 +1,17 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+.wrangler/
+
+# Generated types
+worker-configuration.d.ts
+
+# Local secrets and vars
+.dev.vars
+.env
+
+# IDE
+.vscode/
+.idea/
