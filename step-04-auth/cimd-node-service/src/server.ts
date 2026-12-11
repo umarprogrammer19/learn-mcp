@@ -1,0 +1,326 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { randomUUID } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import { fetchClientMetadataResource } from "@better-auth/cimd/node";
+import { readLimitedBody, selectRequestHeaders, validateTarget } from "./policy.js";
+import { verifyRequest } from "./protocol.js";
+
+const FETCH_PATH = "/v1/fetch";
+const REQUEST_BODY_LIMIT = 16 * 1024;
+const RESPONSE_BODY_LIMIT = 5 * 1024;
+const CLOCK_SKEW_MS = 30_000;
+const NONCE_LIMIT = 10_000;
+const MAX_IN_FLIGHT = 64;
+
+const HOP_BY_HOP_HEADERS = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+]);
+
+class RequestTooLargeError extends Error {}
+
+interface HandlerOptions {
+  secret: string;
+  fetchResource?: typeof fetchClientMetadataResource;
+  timeoutMs?: number;
+  now?: () => number;
+}
+
+function send(response: ServerResponse, status: number, message = ""): void {
+  response.writeHead(status, {
+    "cache-control": "no-store",
+    "content-length": String(Buffer.byteLength(message)),
+    "content-type": "text/plain; charset=utf-8",
+  });
+  response.end(message);
+}
+
+function forwardableHeaders(headers: Headers): Record<string, string> {
+  const connectionHeaders = (headers.get("connection") ?? "")
+    .split(",")
+    .map((name) => name.trim().toLowerCase())
+    .filter(Boolean);
+  const blocked = new Set([...HOP_BY_HOP_HEADERS, ...connectionHeaders]);
+  return Object.fromEntries(
+    [...headers].filter(([name]) => !blocked.has(name.toLowerCase())),
+  );
+}
+
+async function readRequestBody(request: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buffer.byteLength;
+    if (total > REQUEST_BODY_LIMIT) {
+      request.resume();
+      throw new RequestTooLargeError();
+    }
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks, total);
+}
+
+function parsePayload(body: Buffer): {
+  url: URL;
+  method: "GET" | "HEAD";
+  headers: Headers;
+} {
+  const payload: unknown = JSON.parse(body.toString("utf8"));
+  if (
+    payload === null ||
+    typeof payload !== "object" ||
+    Array.isArray(payload)
+  ) {
+    throw new TypeError("Invalid request shape");
+  }
+  const record = payload as Record<string, unknown>;
+  if (
+    Object.keys(record).some((key) => !["url", "method", "headers"].includes(key)) ||
+    (record.method !== "GET" && record.method !== "HEAD")
+  ) {
+    throw new TypeError("Invalid request shape");
+  }
+  const url = validateTarget(record.url, record.method);
+  return {
+    url,
+    method: record.method,
+    headers: selectRequestHeaders(record.headers),
+  };
+}
+
+function validSecret(secret: string): boolean {
+  return /^[A-Za-z0-9_-]{43}$/.test(secret) &&
+    secret.length <= 4096 &&
+    secret !== "replace-with-a-fresh-32-byte-base64url-secret";
+}
+
+export function createCimdServiceHandler(options: HandlerOptions) {
+  if (!validSecret(options.secret)) {
+    throw new Error("A fresh relay-specific secret of at least 32 random bytes is required");
+  }
+
+  const fetchResource = options.fetchResource ?? fetchClientMetadataResource;
+  const timeoutMs = options.timeoutMs ?? 4_500;
+  const now = options.now ?? Date.now;
+  const usedNonces = new Map<string, number>();
+  let inFlight = 0;
+
+  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    if (request.method === "GET" && request.url === "/health") {
+      send(response, 200, "ok");
+      return;
+    }
+    if (request.method !== "POST" || request.url !== FETCH_PATH) {
+      send(response, 404, "Not found");
+      return;
+    }
+    if (request.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
+      send(response, 415, "Unsupported media type");
+      return;
+    }
+
+    const contentLength = request.headers["content-length"];
+    if (contentLength !== undefined) {
+      const declaredLength = Number(contentLength);
+      if (!Number.isSafeInteger(declaredLength) || declaredLength < 0) {
+        send(response, 400, "Invalid content length");
+        return;
+      }
+      if (declaredLength > REQUEST_BODY_LIMIT) {
+        request.resume();
+        send(response, 413, "Request too large");
+        return;
+      }
+    }
+
+    let body: Buffer;
+    try {
+      body = await readRequestBody(request);
+    } catch (error) {
+      if (error instanceof RequestTooLargeError) {
+        send(response, 413, "Request too large");
+      } else {
+        send(response, 400, "Invalid request body");
+      }
+      return;
+    }
+
+    const timestampHeader = request.headers["x-cimd-timestamp"];
+    const nonceHeader = request.headers["x-cimd-nonce"];
+    const signatureHeader = request.headers["x-cimd-signature"];
+    const timestamp = typeof timestampHeader === "string" ? timestampHeader : "";
+    const nonce = typeof nonceHeader === "string" ? nonceHeader : "";
+    const signature = typeof signatureHeader === "string" ? signatureHeader : "";
+    const parsedTimestamp = Number(timestamp);
+    const currentTime = now();
+
+    if (
+      !/^\d{13}$/.test(timestamp) ||
+      !Number.isSafeInteger(parsedTimestamp) ||
+      Math.abs(currentTime - parsedTimestamp) > CLOCK_SKEW_MS ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(nonce) ||
+      !verifyRequest(options.secret, {
+        timestamp,
+        nonce,
+        method: request.method,
+        path: FETCH_PATH,
+        body,
+      }, signature)
+    ) {
+      send(response, 401, "Unauthorized");
+      return;
+    }
+
+    for (const [usedNonce, expiresAt] of usedNonces) {
+      if (expiresAt <= currentTime) usedNonces.delete(usedNonce);
+    }
+    if (usedNonces.has(nonce)) {
+      send(response, 401, "Unauthorized");
+      return;
+    }
+    if (usedNonces.size >= NONCE_LIMIT || inFlight >= MAX_IN_FLIGHT) {
+      send(response, 429, "Relay capacity exceeded");
+      return;
+    }
+    usedNonces.set(nonce, Math.max(currentTime, parsedTimestamp + CLOCK_SKEW_MS));
+    inFlight += 1;
+
+    let target: ReturnType<typeof parsePayload>;
+    try {
+      target = parsePayload(body);
+    } catch {
+      send(response, 403, "Metadata resource is outside the approved URL policy");
+      inFlight -= 1;
+      return;
+    }
+
+    const controller = new AbortController();
+    const abortUpstream = () => controller.abort(new Error("Relay caller disconnected"));
+    request.once("aborted", abortUpstream);
+    request.socket.once("close", abortUpstream);
+    response.once("close", () => {
+      if (!response.writableEnded) abortUpstream();
+    });
+    const timeout = setTimeout(
+      () => controller.abort(new Error("CIMD transport timed out")),
+      timeoutMs,
+    );
+
+    try {
+      const upstream = await fetchResource(target.url, {
+        method: target.method,
+        headers: target.headers,
+        redirect: "manual",
+        signal: controller.signal,
+      });
+      const bodyForbidden =
+        target.method === "HEAD" ||
+        upstream.status === 204 ||
+        upstream.status === 205 ||
+        upstream.status === 304;
+      const responseBody = bodyForbidden
+        ? Buffer.alloc(0)
+        : await readLimitedBody(upstream.body, RESPONSE_BODY_LIMIT);
+
+      response.writeHead(
+        upstream.status,
+        upstream.statusText,
+        forwardableHeaders(upstream.headers),
+      );
+      response.end(responseBody);
+    } catch (error) {
+      if (response.headersSent) {
+        response.end();
+      } else if (controller.signal.aborted && !request.aborted) {
+        send(response, 504, "CIMD transport timed out or was cancelled");
+      } else if (error instanceof RangeError) {
+        send(response, 502, "Metadata response too large");
+      } else {
+        send(response, 502, "Metadata fetch failed");
+      }
+    } finally {
+      clearTimeout(timeout);
+      request.removeListener("aborted", abortUpstream);
+      request.socket.removeListener("close", abortUpstream);
+      inFlight -= 1;
+    }
+  };
+}
+
+export function createCimdService(options: HandlerOptions): Server {
+  const server = createServer(createCimdServiceHandler(options));
+  server.headersTimeout = 2_000;
+  server.requestTimeout = 7_000;
+  server.keepAliveTimeout = 5_000;
+  server.maxHeadersCount = 20;
+  return server;
+}
+
+export async function startCimdService(
+  options: HandlerOptions & { port?: number; host?: string },
+): Promise<Server> {
+  const server = createCimdService(options);
+  const host = options.host ?? "127.0.0.1";
+  if (host !== "127.0.0.1" && host !== "::1" && host !== "0.0.0.0") {
+    throw new Error("The relay must bind to loopback or the configured public interface");
+  }
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(options.port === undefined ? 8788 : options.port, host, () => {
+      server.removeListener("error", reject);
+      resolve();
+    });
+  });
+  return server;
+}
+
+export function resolveRuntimeConfig(env: {
+  CIMD_RELAY_HMAC_SECRET?: string;
+  CIMD_RELAY_HOST?: string;
+  PORT?: string;
+}): { secret: string; host: string; port: number } {
+  const secret = env.CIMD_RELAY_HMAC_SECRET ?? "";
+  const host = env.CIMD_RELAY_HOST ?? "127.0.0.1";
+  const rawPort = env.PORT ?? "8788";
+  const port = Number(rawPort);
+
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new Error("PORT must be a valid TCP port");
+  }
+  if (host !== "127.0.0.1" && host !== "::1" && host !== "0.0.0.0") {
+    throw new Error("CIMD_RELAY_HOST must be loopback or 0.0.0.0");
+  }
+
+  return { secret, host, port };
+}
+
+async function main(): Promise<void> {
+  const config = resolveRuntimeConfig(process.env);
+  const server = await startCimdService(config);
+  const address = server.address();
+  if (address && typeof address !== "string") {
+    console.log(`CIMD transport listening on ${address.address}:${address.port}`);
+  }
+  const shutdown = () => server.close((error) => {
+    if (error) {
+      console.error("CIMD transport shutdown failed");
+      process.exitCode = 1;
+    }
+  });
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error: unknown) => {
+    console.error(error instanceof Error ? error.message : "CIMD transport startup failed");
+    process.exitCode = 1;
+  });
+}
