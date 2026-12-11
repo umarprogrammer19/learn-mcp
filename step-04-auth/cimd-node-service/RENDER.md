@@ -1,0 +1,34 @@
+# Render deployment: isolated CIMD relay
+
+This config prepares only the isolated Node.js relay. It does not deploy the Worker or create a Render service. Review the settings before creating the service in Render.
+
+## Render Dashboard settings
+
+Create a **Web Service** from this repository and use the repository-root `render.yaml` Blueprint, or enter these settings manually:
+
+| Setting | Value |
+| --- | --- |
+| Runtime | Node |
+| Plan | Free |
+| Root Directory | `step-04-auth/cimd-node-service` |
+| Build Command | `npm ci && npm run build` |
+| Start Command | `npm start` |
+| Health Check Path | `/health` |
+
+Render supplies `PORT` at runtime. The Blueprint sets `CIMD_RELAY_HOST=0.0.0.0` so the web service listens on Render's public interface.
+
+## Environment variables
+
+Configure these names in the service's Environment page:
+
+| Name | Required | Value source |
+| --- | --- | --- |
+| `CIMD_RELAY_HMAC_SECRET` | Yes | Generate a fresh random 32-byte base64url value. Store it as a secret in Render; use the same value only in the isolated non-production Worker secret configuration. Never put it in this repository or logs. |
+| `CIMD_RELAY_HOST` | Set by Blueprint | `0.0.0.0`; non-secret listener configuration. |
+| `PORT` | Supplied by Render | Do not set manually; the service reads Render's assigned port. |
+
+Do not configure `CIMD_RELAY_PORT`. It is not used. Do not expose this relay as a general URL fetch proxy: its HMAC, timestamp, replay, URL allowlist, redirect, TLS, timeout, and response-size controls must remain enabled.
+
+## Before using the service
+
+The relay's public URL must not be added to the production Worker. First prepare a separately identified non-production Worker configuration and set its relay URL and matching test-only HMAC secret through approved secret storage. Then verify `/health`, authenticated Worker-to-relay requests, metadata/JWKS retrieval, and the negative security cases. This document and Blueprint alone do not authorize deployment or change any Worker resources.
