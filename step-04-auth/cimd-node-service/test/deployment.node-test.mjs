@@ -26,6 +26,54 @@ test("Render Blueprint selects the isolated relay and its public listener settin
   assert.equal(packageJson.scripts["start:local"], "node --env-file=.env dist/server.js");
 });
 
+test("non-production Worker config uses the Render relay and distinct test bindings", () => {
+  const nonproductionSource = readFileSync(
+    resolve(repositoryRoot, "step-04-auth/wrangler.nonproduction.jsonc"),
+    "utf8",
+  ).replace(/^\s*\/\/.*$/gm, "");
+  const nonproduction = JSON.parse(nonproductionSource);
+  const production = JSON.parse(readFileSync(
+    resolve(repositoryRoot, "step-04-auth/wrangler.jsonc"),
+    "utf8",
+  ));
+  const local = JSON.parse(readFileSync(
+    resolve(repositoryRoot, "step-04-auth/wrangler.dev.jsonc"),
+    "utf8",
+  ));
+  const testPackage = JSON.parse(readFileSync(
+    resolve(repositoryRoot, "step-04-auth/package.json"),
+    "utf8",
+  ));
+
+  assert.equal(nonproduction.name, "learn-mcp-step-04-cimd-test");
+  assert.notEqual(nonproduction.name, production.name);
+  assert.equal(nonproduction.vars.ENVIRONMENT, "development");
+  assert.equal(
+    nonproduction.vars.CIMD_RELAY_URL,
+    "https://step-04-cimd-node-relay.onrender.com/v1/fetch",
+  );
+  assert.equal(
+    nonproduction.d1_databases.find(({ binding }) => binding === "DB").database_id,
+    "90098e25-9dc5-42fa-b211-dc51986fcbc7",
+  );
+  assert.equal(
+    nonproduction.d1_databases.find(({ binding }) => binding === "DB_SCHEMA_TMP").database_id,
+    "88f37ba4-96ee-4f32-91b7-9d72c6abf4d6",
+  );
+  assert.equal(nonproduction.kv_namespaces[0].id, "dff38174c1b84fc287e0e72fe11bf66d");
+  assert.ok(nonproduction.d1_databases.every(({ database_id }) =>
+    !production.d1_databases.some(({ database_id: productionId }) => database_id === productionId) &&
+    !local.d1_databases.some(({ database_id: localId }) => database_id === localId),
+  ));
+  assert.ok(nonproduction.kv_namespaces.every(({ id }) =>
+    !production.kv_namespaces.some(({ id: productionId }) => id === productionId) &&
+    !local.kv_namespaces.some(({ id: localId }) => id === localId),
+  ));
+  assert.equal(Object.hasOwn(nonproduction.vars, "CIMD_RELAY_HMAC_SECRET"), false);
+  assert.equal(testPackage.scripts["deploy:nonproduction"], "wrangler deploy --config wrangler.nonproduction.jsonc");
+  assert.equal(testPackage.scripts["test:relay:nonproduction"], "node scripts/test-nonproduction-relay.mjs");
+});
+
 test("runtime uses Render PORT and keeps loopback as the local default", () => {
   const secret = randomBytes(32).toString("base64url");
   assert.deepEqual(
