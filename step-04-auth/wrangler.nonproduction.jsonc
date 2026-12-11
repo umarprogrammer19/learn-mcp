@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "learn-mcp-step-04-cimd-test",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-09",
+  "kv_namespaces": [
+    {
+      "binding": "NOTES",
+      "id": "dff38174c1b84fc287e0e72fe11bf66d"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "learn-mcp-step-04-cimd-test-auth",
+      "database_id": "90098e25-9dc5-42fa-b211-dc51986fcbc7"
+    },
+    {
+      "binding": "DB_SCHEMA_TMP",
+      "database_name": "learn-mcp-step-04-cimd-test-auth-schema-tmp",
+      "database_id": "88f37ba4-96ee-4f32-91b7-9d72c6abf4d6"
+    }
+  ],
+  "vars": {
+    "ENVIRONMENT": "development",
+    "BETTER_AUTH_URL": "https://learn-mcp-step-04-cimd-test.uf-firstmcp.workers.dev",
+    "CIMD_RELAY_URL": "https://step-04-cimd-node-relay.onrender.com/v1/fetch"
+  }
+}
