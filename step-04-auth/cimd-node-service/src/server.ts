@@ -30,6 +30,13 @@ interface HandlerOptions {
   fetchResource?: typeof fetchClientMetadataResource;
   timeoutMs?: number;
   now?: () => number;
+  logAccepted?: (event: RelayAcceptedEvent) => void;
+}
+
+export interface RelayAcceptedEvent {
+  event: "cimd_relay_request_accepted";
+  timestamp: string;
+  correlationId: string;
 }
 
 function send(response: ServerResponse, status: number, message = ""): void {
@@ -109,6 +116,9 @@ export function createCimdServiceHandler(options: HandlerOptions) {
   const fetchResource = options.fetchResource ?? fetchClientMetadataResource;
   const timeoutMs = options.timeoutMs ?? 4_500;
   const now = options.now ?? Date.now;
+  const logAccepted = options.logAccepted ?? ((event: RelayAcceptedEvent) => {
+    console.info(JSON.stringify(event));
+  });
   const usedNonces = new Map<string, number>();
   let inFlight = 0;
 
@@ -155,9 +165,12 @@ export function createCimdServiceHandler(options: HandlerOptions) {
     const timestampHeader = request.headers["x-cimd-timestamp"];
     const nonceHeader = request.headers["x-cimd-nonce"];
     const signatureHeader = request.headers["x-cimd-signature"];
+    const correlationIdHeader = request.headers["x-cimd-correlation-id"];
     const timestamp = typeof timestampHeader === "string" ? timestampHeader : "";
     const nonce = typeof nonceHeader === "string" ? nonceHeader : "";
     const signature = typeof signatureHeader === "string" ? signatureHeader : "";
+    const correlationId =
+      typeof correlationIdHeader === "string" ? correlationIdHeader : "";
     const parsedTimestamp = Number(timestamp);
     const currentTime = now();
 
@@ -166,9 +179,11 @@ export function createCimdServiceHandler(options: HandlerOptions) {
       !Number.isSafeInteger(parsedTimestamp) ||
       Math.abs(currentTime - parsedTimestamp) > CLOCK_SKEW_MS ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(nonce) ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(correlationId) ||
       !verifyRequest(options.secret, {
         timestamp,
         nonce,
+        correlationId,
         method: request.method,
         path: FETCH_PATH,
         body,
@@ -191,6 +206,11 @@ export function createCimdServiceHandler(options: HandlerOptions) {
     }
     usedNonces.set(nonce, Math.max(currentTime, parsedTimestamp + CLOCK_SKEW_MS));
     inFlight += 1;
+    logAccepted({
+      event: "cimd_relay_request_accepted",
+      timestamp: new Date(currentTime).toISOString(),
+      correlationId,
+    });
 
     let target: ReturnType<typeof parsePayload>;
     try {
