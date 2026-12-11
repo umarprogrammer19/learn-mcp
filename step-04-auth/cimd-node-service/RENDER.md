@@ -29,6 +29,10 @@ Configure these names in the service's Environment page:
 
 Do not configure `CIMD_RELAY_PORT`. It is not used. Do not expose this relay as a general URL fetch proxy: its HMAC, timestamp, replay, URL allowlist, redirect, TLS, timeout, and response-size controls must remain enabled.
 
+## Redacted request correlation
+
+The Worker sends a random correlation UUID covered by the HMAC signature. After timestamp, signature, and one-use nonce validation succeeds, the relay writes a JSON `cimd_relay_request_accepted` event with only the event name, acceptance timestamp, and correlation UUID. The Worker writes a matching `cimd_relay_response_received` event after receiving the relay response, with the same fields plus HTTP status. Neither event includes request URLs, headers, bodies, nonces, signatures, credentials, or personal data. Match events by correlation UUID; use the isolated Worker logs to associate that relay fetch with the OAuth probe. A successful OAuth redirect alone is not evidence that the relay accepted a fresh request.
+
 ## Before using the service
 
 The relay's public URL must not be added to the production Worker. First prepare a separately identified non-production Worker configuration and set its relay URL and matching test-only HMAC secret through approved secret storage. Then verify `/health`, authenticated Worker-to-relay requests, metadata/JWKS retrieval, and the negative security cases. This document and Blueprint alone do not authorize deployment or change any Worker resources.
