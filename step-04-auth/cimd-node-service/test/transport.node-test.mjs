@@ -14,12 +14,15 @@ let server;
 let endpoint;
 let fetchResource;
 let calls;
+let acceptedEvents;
 
 function buildSignedRequest({
   url = chatGptMetadata,
   method = "GET",
   headers = {},
   nonce = randomUUID(),
+  correlationId = randomUUID(),
+  correlationHeaderId = correlationId,
   timestamp = String(Date.now()),
   bodyOverride,
   signatureOverride,
@@ -28,6 +31,7 @@ function buildSignedRequest({
   const signature = signatureOverride ?? signRequest(secret, {
     timestamp,
     nonce,
+    correlationId,
     method: "POST",
     path: "/v1/fetch",
     body,
@@ -39,6 +43,7 @@ function buildSignedRequest({
       "x-cimd-timestamp": timestamp,
       "x-cimd-nonce": nonce,
       "x-cimd-signature": signature,
+      "x-cimd-correlation-id": correlationHeaderId,
     },
     body,
     redirect: "manual",
@@ -47,6 +52,7 @@ function buildSignedRequest({
 
 before(async () => {
   calls = [];
+  acceptedEvents = [];
   fetchResource = async (url, init) => {
     calls.push({ url: url.href, init });
     return new Response('{"client_name":"test"}', {
@@ -63,6 +69,7 @@ before(async () => {
   server = createServer(createCimdServiceHandler({
     secret,
     fetchResource: (...args) => fetchResource(...args),
+    logAccepted: (event) => acceptedEvents.push(event),
   }));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   endpoint = `http://127.0.0.1:${server.address().port}/v1/fetch`;
@@ -115,8 +122,18 @@ test("only Accept and conditional cache headers are accepted", () => {
 
 test("the Worker adapter signs requests and the Node service preserves body and cache headers", async () => {
   calls.length = 0;
-  const transport = createCimdRelayTransport({ endpoint, secret });
-  const response = await transport(chatGptMetadata, {
+  const workerEvents = [];
+  let relayRequestHeaders;
+  const loggedTransport = createCimdRelayTransport({
+    endpoint,
+    secret,
+    fetcher: (input, init) => {
+      relayRequestHeaders = new Headers(init.headers);
+      return fetch(input, init);
+    },
+    log: (event) => workerEvents.push(event),
+  });
+  const response = await loggedTransport(chatGptMetadata, {
     headers: { accept: "application/json", "if-none-match": '"client-v1"' },
   });
 
@@ -130,9 +147,30 @@ test("the Worker adapter signs requests and the Node service preserves body and 
   assert.equal(calls[0].init.headers.get("if-none-match"), '"client-v1"');
   assert.equal(calls[0].init.redirect, "manual");
   assert.ok(calls[0].init.signal instanceof AbortSignal);
+  const relayCorrelationId = relayRequestHeaders.get("x-cimd-correlation-id");
+  assert.match(relayCorrelationId, /^[0-9a-f-]{36}$/i);
+  assert.deepEqual(Object.keys(acceptedEvents.at(-1)).sort(), [
+    "correlationId",
+    "event",
+    "timestamp",
+  ]);
+  assert.equal(acceptedEvents.at(-1).event, "cimd_relay_request_accepted");
+  assert.equal(acceptedEvents.at(-1).correlationId, relayCorrelationId);
+  assert.match(acceptedEvents.at(-1).timestamp, /^\d{4}-\d\d-\d\dT/);
+  assert.equal(workerEvents.at(-1).event, "cimd_relay_response_received");
+  assert.equal(workerEvents.at(-1).correlationId, relayCorrelationId);
+  assert.equal(workerEvents.at(-1).status, 200);
+  assert.match(workerEvents.at(-1).timestamp, /^\d{4}-\d\d-\d\dT/);
+  assert.deepEqual(Object.keys(workerEvents.at(-1)).sort(), [
+    "correlationId",
+    "event",
+    "status",
+    "timestamp",
+  ]);
 });
 
 test("missing, expired, replayed, and tampered signatures are rejected", async () => {
+  const eventCount = acceptedEvents.length;
   const missing = await fetch(endpoint, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -142,12 +180,23 @@ test("missing, expired, replayed, and tampered signatures are rejected", async (
 
   const expired = await buildSignedRequest({ timestamp: String(Date.now() - 60_000) });
   assert.equal(expired.status, 401);
+  assert.equal(acceptedEvents.length, eventCount);
+  const invalidSignature = await buildSignedRequest({ signatureOverride: "0".repeat(64) });
+  assert.equal(invalidSignature.status, 401);
+  assert.equal(acceptedEvents.length, eventCount);
 
   const nonce = randomUUID();
   const first = await buildSignedRequest({ nonce });
   assert.equal(first.status, 200);
+  const afterFirstAccepted = acceptedEvents.length;
   const replay = await buildSignedRequest({ nonce });
   assert.equal(replay.status, 401);
+  assert.equal(acceptedEvents.length, afterFirstAccepted);
+  const changedCorrelation = await buildSignedRequest({
+    correlationHeaderId: randomUUID(),
+  });
+  assert.equal(changedCorrelation.status, 401);
+  assert.equal(acceptedEvents.length, afterFirstAccepted);
 
   const body = Buffer.from(JSON.stringify({
     url: chatGptMetadata,
@@ -158,6 +207,7 @@ test("missing, expired, replayed, and tampered signatures are rejected", async (
   const tamperedSignature = signRequest(secret, {
     timestamp: String(Date.now()),
     nonce: randomUUID(),
+    correlationId: randomUUID(),
     method: "POST",
     path: "/v1/fetch",
     body: signedBody,
@@ -167,6 +217,8 @@ test("missing, expired, replayed, and tampered signatures are rejected", async (
     signatureOverride: tamperedSignature,
   });
   assert.equal(tampered.status, 401);
+  assert.equal(acceptedEvents.length, afterFirstAccepted);
+  assert.equal(acceptedEvents.length, eventCount + 1);
 });
 
 test("signed callers still cannot use the service as an arbitrary fetch proxy", async () => {
@@ -184,7 +236,7 @@ test("signed callers still cannot use the service as an arbitrary fetch proxy", 
   });
   assert.equal(wrongPath.status, 404);
 
-  const transport = createCimdRelayTransport({ endpoint, secret });
+  const transport = createCimdRelayTransport({ endpoint, secret, log: () => {} });
   await assert.rejects(
     transport("https://chatgpt.com.attacker.example/oauth/client.json"),
     /approved URL policy/,
@@ -273,7 +325,7 @@ test("the relay propagates caller cancellation and enforces its own timeout", as
   };
 
   const controller = new AbortController();
-  const transport = createCimdRelayTransport({ endpoint, secret });
+  const transport = createCimdRelayTransport({ endpoint, secret, log: () => {} });
   const pending = transport(chatGptMetadata, { signal: controller.signal });
   await started;
   controller.abort(new Error("caller cancelled"));
@@ -284,6 +336,7 @@ test("the relay propagates caller cancellation and enforces its own timeout", as
   const timeoutServer = createServer(createCimdServiceHandler({
     secret,
     timeoutMs: 25,
+    logAccepted: () => {},
     fetchResource: (_url, init) => new Promise((_resolve, reject) => {
       init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
     }),
@@ -293,6 +346,7 @@ test("the relay propagates caller cancellation and enforces its own timeout", as
     const timeoutTransport = createCimdRelayTransport({
       endpoint: `http://127.0.0.1:${timeoutServer.address().port}/v1/fetch`,
       secret,
+      log: () => {},
     });
     const timedOut = await timeoutTransport(chatGptMetadata);
     assert.equal(timedOut.status, 504);
