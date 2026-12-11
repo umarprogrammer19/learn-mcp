@@ -6,10 +6,13 @@
   "scripts": {
     "dev": "wrangler dev --config wrangler.dev.jsonc",
     "test": "vitest run",
+    "test:relay:nonproduction:unit": "node --test test/nonproduction-relay.test.mjs",
     "test:e2e:local": "npm --prefix cimd-node-service run build && node --test actual-worker-e2e/worker.node-test.mjs",
+    "test:relay:nonproduction": "node scripts/test-nonproduction-relay.mjs",
     "typecheck": "tsc",
     "typegen": "wrangler types --config wrangler.dev.jsonc",
-    "deploy": "wrangler deploy --config wrangler.jsonc"
+    "deploy": "wrangler deploy --config wrangler.jsonc",
+    "deploy:nonproduction": "wrangler deploy --config wrangler.nonproduction.jsonc"
   },
   "dependencies": {
     "@better-auth/cimd": "^1.7.30",
