@@ -3,6 +3,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 export interface SignedRequestFields {
   timestamp: string;
   nonce: string;
+  correlationId: string;
   method: string;
   path: string;
   body: Uint8Array;
@@ -16,6 +17,7 @@ export function signaturePayload(fields: SignedRequestFields): string {
   return [
     fields.timestamp,
     fields.nonce,
+    fields.correlationId,
     fields.method,
     fields.path,
     bodyDigest(fields.body),
