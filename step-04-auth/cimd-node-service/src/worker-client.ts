@@ -12,6 +12,14 @@ export interface CimdRelayOptions {
   endpoint: string;
   secret: string;
   fetcher?: typeof fetch;
+  log?: (event: WorkerRelayResponseEvent) => void;
+}
+
+export interface WorkerRelayResponseEvent {
+  event: "cimd_relay_response_received";
+  timestamp: string;
+  correlationId: string;
+  status: number;
 }
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -97,6 +105,9 @@ export function createCimdRelayTransport(
   }
 
   const fetcher = options.fetcher ?? fetch;
+  const log = options.log ?? ((event: WorkerRelayResponseEvent) => {
+    console.info(JSON.stringify(event));
+  });
   return async (input, init) => {
     const resource = new Request(input, init);
     validateResource(resource.url, resource.method);
@@ -108,22 +119,31 @@ export function createCimdRelayTransport(
     }));
     const timestamp = String(Date.now());
     const nonce = crypto.randomUUID();
+    const correlationId = crypto.randomUUID();
     const signature = await sign(
       options.secret,
-      `${timestamp}\n${nonce}\nPOST\n${RELAY_PATH}\n${toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", toArrayBuffer(body))))}`,
+      `${timestamp}\n${nonce}\n${correlationId}\nPOST\n${RELAY_PATH}\n${toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", toArrayBuffer(body))))}`,
     );
 
-    return fetcher(endpoint, {
+    const response = await fetcher(endpoint, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         "x-cimd-timestamp": timestamp,
         "x-cimd-nonce": nonce,
         "x-cimd-signature": signature,
+        "x-cimd-correlation-id": correlationId,
       },
       body: toArrayBuffer(body),
       redirect: "manual",
       signal: resource.signal,
     });
+    log({
+      event: "cimd_relay_response_received",
+      timestamp: new Date().toISOString(),
+      correlationId,
+      status: response.status,
+    });
+    return response;
   };
 }
