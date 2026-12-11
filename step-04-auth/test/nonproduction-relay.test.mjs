@@ -29,10 +29,21 @@ test("accepts a same-origin consent redirect envelope", async () => {
   assert.equal(await validateOAuthRedirectEnvelope(response, workerOrigin), "/consent");
 });
 
-test("rejects a response status other than 200", async () => {
+test("reports non-200 status and content type without exposing response data", async () => {
   await assert.rejects(
-    validateOAuthRedirectEnvelope(jsonResponse({ redirect: true, url: `${workerOrigin}/login` }, 302), workerOrigin),
-    /unexpected status/,
+    validateOAuthRedirectEnvelope(
+      jsonResponse({
+        error: "invalid_client",
+        error_description: "private details and token value",
+      }, 400),
+      workerOrigin,
+    ),
+    (error) => {
+      assert.equal(error.message, "OAuth authorization endpoint returned HTTP 400 (application/json); expected HTTP 200.");
+      assert.equal(error.message.includes("private"), false);
+      assert.equal(error.message.includes("token"), false);
+      return true;
+    },
   );
 });
 

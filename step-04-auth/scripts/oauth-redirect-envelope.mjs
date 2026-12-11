@@ -1,6 +1,9 @@
 export async function validateOAuthRedirectEnvelope(response, expectedOrigin) {
   if (response.status !== 200) {
-    throw new Error("OAuth authorization endpoint returned an unexpected status.");
+    const contentType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() ?? "unknown content type";
+    throw new Error(
+      `OAuth authorization endpoint returned HTTP ${response.status} (${contentType}); expected HTTP 200.`,
+    );
   }
 
   const contentType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
