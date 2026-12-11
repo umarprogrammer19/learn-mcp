@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "learn-mcp-step-04-local",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-09",
+  "kv_namespaces": [
+    {
+      "binding": "NOTES",
+      "id": "local-step-04-notes",
+      "preview_id": "local-step-04-notes-preview"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "learn-mcp-step-04-local-auth",
+      "database_id": "00000000-0000-4000-8000-000000000004"
+    },
+    {
+      "binding": "DB_SCHEMA_TMP",
+      "database_name": "learn-mcp-step-04-local-auth-schema-tmp",
+      "database_id": "00000000-0000-4000-8000-000000000404"
+    }
+  ],
+  "vars": {
+    "ENVIRONMENT": "development",
+    "CIMD_RELAY_URL": "http://127.0.0.1:8788/v1/fetch"
+  }
+}
