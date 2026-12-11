@@ -1,0 +1,5 @@
+BETTER_AUTH_URL=http://localhost:8787
+BETTER_AUTH_SECRET=your-secure-secret-here
+MIGRATION_SECRET=your-migration-secret-here
+ENVIRONMENT=development
+CIMD_RELAY_HMAC_SECRET=replace-with-a-fresh-32-byte-base64url-secret
