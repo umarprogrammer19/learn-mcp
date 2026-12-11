@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { validateOAuthRedirectEnvelope } from "../scripts/oauth-redirect-envelope.mjs";
+import { validateOAuthRedirectEnvelope } from "./oauth-redirect-envelope.mjs";
 
 const workerOrigin = "https://learn-mcp-step-04-cimd-test.example.workers.dev";
 

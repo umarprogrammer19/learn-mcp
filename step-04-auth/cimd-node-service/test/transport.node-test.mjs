@@ -9,6 +9,7 @@ import { selectRequestHeaders, validateTarget } from "../dist/policy.js";
 
 const secret = randomBytes(32).toString("base64url");
 const chatGptMetadata = "https://chatgpt.com/oauth/client.json";
+const relayAuthHeader = "x-cimd-relay-auth";
 
 let server;
 let endpoint;
@@ -138,6 +139,7 @@ test("the Worker adapter signs requests and the Node service preserves body and 
   });
 
   assert.equal(response.status, 200);
+  assert.equal(response.headers.get(relayAuthHeader), null);
   assert.equal(response.headers.get("etag"), '"client-v1"');
   assert.equal(response.headers.get("cache-control"), "public, max-age=60");
   assert.equal(response.headers.get("x-internal"), null);
@@ -160,10 +162,38 @@ test("the Worker adapter signs requests and the Node service preserves body and 
   assert.equal(workerEvents.at(-1).event, "cimd_relay_response_received");
   assert.equal(workerEvents.at(-1).correlationId, relayCorrelationId);
   assert.equal(workerEvents.at(-1).status, 200);
+  assert.equal(workerEvents.at(-1).relayAuthAccepted, true);
+  assert.equal(response.headers.get(relayAuthHeader), null);
   assert.match(workerEvents.at(-1).timestamp, /^\d{4}-\d\d-\d\dT/);
   assert.deepEqual(Object.keys(workerEvents.at(-1)).sort(), [
     "correlationId",
     "event",
+    "relayAuthAccepted",
+    "status",
+    "timestamp",
+  ]);
+});
+
+test("the Worker logs a false relay-auth marker and strips it before returning", async () => {
+  const workerEvents = [];
+  const transport = createCimdRelayTransport({
+    endpoint,
+    secret,
+    fetcher: async () => new Response("denied", {
+      status: 401,
+      headers: { [relayAuthHeader]: "not-accepted" },
+    }),
+    log: (event) => workerEvents.push(event),
+  });
+
+  const response = await transport(chatGptMetadata);
+  assert.equal(response.status, 401);
+  assert.equal(response.headers.get(relayAuthHeader), null);
+  assert.equal(workerEvents.at(-1).relayAuthAccepted, false);
+  assert.deepEqual(Object.keys(workerEvents.at(-1)).sort(), [
+    "correlationId",
+    "event",
+    "relayAuthAccepted",
     "status",
     "timestamp",
   ]);
@@ -177,25 +207,31 @@ test("missing, expired, replayed, and tampered signatures are rejected", async (
     body: "{}",
   });
   assert.equal(missing.status, 401);
+  assert.equal(missing.headers.get(relayAuthHeader), null);
 
   const expired = await buildSignedRequest({ timestamp: String(Date.now() - 60_000) });
   assert.equal(expired.status, 401);
+  assert.equal(expired.headers.get(relayAuthHeader), null);
   assert.equal(acceptedEvents.length, eventCount);
   const invalidSignature = await buildSignedRequest({ signatureOverride: "0".repeat(64) });
   assert.equal(invalidSignature.status, 401);
+  assert.equal(invalidSignature.headers.get(relayAuthHeader), null);
   assert.equal(acceptedEvents.length, eventCount);
 
   const nonce = randomUUID();
   const first = await buildSignedRequest({ nonce });
   assert.equal(first.status, 200);
+  assert.equal(first.headers.get(relayAuthHeader), "accepted");
   const afterFirstAccepted = acceptedEvents.length;
   const replay = await buildSignedRequest({ nonce });
   assert.equal(replay.status, 401);
+  assert.equal(replay.headers.get(relayAuthHeader), null);
   assert.equal(acceptedEvents.length, afterFirstAccepted);
   const changedCorrelation = await buildSignedRequest({
     correlationHeaderId: randomUUID(),
   });
   assert.equal(changedCorrelation.status, 401);
+  assert.equal(changedCorrelation.headers.get(relayAuthHeader), null);
   assert.equal(acceptedEvents.length, afterFirstAccepted);
 
   const body = Buffer.from(JSON.stringify({
@@ -217,8 +253,43 @@ test("missing, expired, replayed, and tampered signatures are rejected", async (
     signatureOverride: tamperedSignature,
   });
   assert.equal(tampered.status, 401);
+  assert.equal(tampered.headers.get(relayAuthHeader), null);
   assert.equal(acceptedEvents.length, afterFirstAccepted);
   assert.equal(acceptedEvents.length, eventCount + 1);
+});
+
+test("authenticated upstream 431 responses retain the marker and strip upstream spoofing", async () => {
+  const previousFetchResource = fetchResource;
+  try {
+    for (const upstreamMarker of ["spoofed", "accepted"]) {
+      fetchResource = async () => new Response("upstream response body", {
+        status: 431,
+        headers: {
+          [relayAuthHeader]: upstreamMarker,
+          "content-type": "text/plain",
+        },
+      });
+
+      const response = await buildSignedRequest();
+      assert.equal(response.status, 431);
+      assert.equal(response.headers.get(relayAuthHeader), "accepted");
+      assert.equal(await response.text(), "upstream response body");
+    }
+  } finally {
+    fetchResource = previousFetchResource;
+  }
+});
+
+test("authenticated relay-generated errors retain the marker", async () => {
+  const malformedPayload = Buffer.from(JSON.stringify({
+    url: "https://attacker.example/private",
+    method: "GET",
+    headers: {},
+  }));
+  const response = await buildSignedRequest({ bodyOverride: malformedPayload });
+  assert.equal(response.status, 403);
+  assert.equal(response.headers.get(relayAuthHeader), "accepted");
+  assert.equal(await response.text(), "Metadata resource is outside the approved URL policy");
 });
 
 test("signed callers still cannot use the service as an arbitrary fetch proxy", async () => {
@@ -343,13 +414,16 @@ test("the relay propagates caller cancellation and enforces its own timeout", as
   }));
   await new Promise((resolve) => timeoutServer.listen(0, "127.0.0.1", resolve));
   try {
+    const workerEvents = [];
     const timeoutTransport = createCimdRelayTransport({
       endpoint: `http://127.0.0.1:${timeoutServer.address().port}/v1/fetch`,
       secret,
-      log: () => {},
+      log: (event) => workerEvents.push(event),
     });
     const timedOut = await timeoutTransport(chatGptMetadata);
     assert.equal(timedOut.status, 504);
+    assert.equal(workerEvents.at(-1).relayAuthAccepted, true);
+    assert.equal(timedOut.headers.get("x-cimd-relay-auth"), null);
     assert.equal(await timedOut.text(), "CIMD transport timed out or was cancelled");
   } finally {
     const closed = new Promise((resolve, reject) =>

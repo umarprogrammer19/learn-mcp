@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "wrangler dev --config wrangler.dev.jsonc",
     "test": "vitest run",
-    "test:relay:nonproduction:unit": "node --test test/nonproduction-relay.test.mjs",
+    "test:relay:nonproduction:unit": "node --test scripts/nonproduction-relay.node-test.mjs",
     "test:e2e:local": "npm --prefix cimd-node-service run build && node --test actual-worker-e2e/worker.node-test.mjs",
     "test:relay:nonproduction": "node scripts/test-nonproduction-relay.mjs",
     "typecheck": "tsc",

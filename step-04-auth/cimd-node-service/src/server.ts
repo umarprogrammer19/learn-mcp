@@ -6,6 +6,8 @@ import { readLimitedBody, selectRequestHeaders, validateTarget } from "./policy.
 import { verifyRequest } from "./protocol.js";
 
 const FETCH_PATH = "/v1/fetch";
+const AUTH_MARKER_HEADER = "x-cimd-relay-auth";
+const AUTH_MARKER_VALUE = "accepted";
 const REQUEST_BODY_LIMIT = 16 * 1024;
 const RESPONSE_BODY_LIMIT = 5 * 1024;
 const CLOCK_SKEW_MS = 30_000;
@@ -40,11 +42,15 @@ export interface RelayAcceptedEvent {
 }
 
 function send(response: ServerResponse, status: number, message = ""): void {
-  response.writeHead(status, {
+  const headers: Record<string, string> = {
     "cache-control": "no-store",
     "content-length": String(Buffer.byteLength(message)),
     "content-type": "text/plain; charset=utf-8",
-  });
+  };
+  if (response.getHeader(AUTH_MARKER_HEADER) === AUTH_MARKER_VALUE) {
+    headers[AUTH_MARKER_HEADER] = AUTH_MARKER_VALUE;
+  }
+  response.writeHead(status, headers);
   response.end(message);
 }
 
@@ -53,7 +59,11 @@ function forwardableHeaders(headers: Headers): Record<string, string> {
     .split(",")
     .map((name) => name.trim().toLowerCase())
     .filter(Boolean);
-  const blocked = new Set([...HOP_BY_HOP_HEADERS, ...connectionHeaders]);
+  const blocked = new Set([
+    ...HOP_BY_HOP_HEADERS,
+    AUTH_MARKER_HEADER,
+    ...connectionHeaders,
+  ]);
   return Object.fromEntries(
     [...headers].filter(([name]) => !blocked.has(name.toLowerCase())),
   );
@@ -206,6 +216,7 @@ export function createCimdServiceHandler(options: HandlerOptions) {
     }
     usedNonces.set(nonce, Math.max(currentTime, parsedTimestamp + CLOCK_SKEW_MS));
     inFlight += 1;
+    response.setHeader(AUTH_MARKER_HEADER, AUTH_MARKER_VALUE);
     logAccepted({
       event: "cimd_relay_request_accepted",
       timestamp: new Date(currentTime).toISOString(),
@@ -249,11 +260,9 @@ export function createCimdServiceHandler(options: HandlerOptions) {
         ? Buffer.alloc(0)
         : await readLimitedBody(upstream.body, RESPONSE_BODY_LIMIT);
 
-      response.writeHead(
-        upstream.status,
-        upstream.statusText,
-        forwardableHeaders(upstream.headers),
-      );
+      const responseHeaders = forwardableHeaders(upstream.headers);
+      responseHeaders[AUTH_MARKER_HEADER] = AUTH_MARKER_VALUE;
+      response.writeHead(upstream.status, upstream.statusText, responseHeaders);
       response.end(responseBody);
     } catch (error) {
       if (response.headersSent) {
