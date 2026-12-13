@@ -8,6 +8,9 @@ import { verifyRequest } from "./protocol.js";
 const FETCH_PATH = "/v1/fetch";
 const AUTH_MARKER_HEADER = "x-cimd-relay-auth";
 const AUTH_MARKER_VALUE = "accepted";
+const PARSER_STAGE_HEADER = "x-cimd-relay-stage";
+const PARSER_STAGE_VALUE = "node-parser";
+const LOGGABLE_PARSER_ERROR_CODES = new Set(["HPE_HEADER_OVERFLOW"]);
 const REQUEST_BODY_LIMIT = 16 * 1024;
 const RESPONSE_BODY_LIMIT = 5 * 1024;
 const CLOCK_SKEW_MS = 30_000;
@@ -33,12 +36,18 @@ interface HandlerOptions {
   timeoutMs?: number;
   now?: () => number;
   logAccepted?: (event: RelayAcceptedEvent) => void;
+  logParserError?: (event: RelayParserErrorEvent) => void;
 }
 
 export interface RelayAcceptedEvent {
   event: "cimd_relay_request_accepted";
   timestamp: string;
   correlationId: string;
+}
+
+export interface RelayParserErrorEvent {
+  event: "cimd_relay_parser_error";
+  code: "HPE_HEADER_OVERFLOW";
 }
 
 function send(response: ServerResponse, status: number, message = ""): void {
@@ -62,6 +71,7 @@ function forwardableHeaders(headers: Headers): Record<string, string> {
   const blocked = new Set([
     ...HOP_BY_HOP_HEADERS,
     AUTH_MARKER_HEADER,
+    PARSER_STAGE_HEADER,
     ...connectionHeaders,
   ]);
   return Object.fromEntries(
@@ -285,6 +295,38 @@ export function createCimdServiceHandler(options: HandlerOptions) {
 
 export function createCimdService(options: HandlerOptions): Server {
   const server = createServer(createCimdServiceHandler(options));
+  const logParserError = options.logParserError ?? ((event: RelayParserErrorEvent) => {
+    console.warn(JSON.stringify(event));
+  });
+  server.on("clientError", (error, socket) => {
+    const errorCode = "code" in error && typeof error.code === "string"
+      ? error.code
+      : null;
+    const code = errorCode !== null && /^HPE_[A-Z_]+$/.test(errorCode)
+      ? errorCode
+      : null;
+    if (code === null) {
+      socket.destroy();
+      return;
+    }
+    if (socket.destroyed || !socket.writable || socket.writableEnded) return;
+
+    if (LOGGABLE_PARSER_ERROR_CODES.has(code)) {
+      logParserError({
+        event: "cimd_relay_parser_error",
+        code: "HPE_HEADER_OVERFLOW",
+      });
+    }
+
+    const status = code === "HPE_HEADER_OVERFLOW" ? 431 : 400;
+    const reason = status === 431 ? "Request Header Fields Too Large" : "Bad Request";
+    socket.end(
+      `HTTP/1.1 ${status} ${reason}\r\n` +
+      "Connection: close\r\n" +
+      "Content-Length: 0\r\n" +
+      `${PARSER_STAGE_HEADER}: ${PARSER_STAGE_VALUE}\r\n\r\n`,
+    );
+  });
   server.headersTimeout = 2_000;
   server.requestTimeout = 7_000;
   server.keepAliveTimeout = 5_000;
