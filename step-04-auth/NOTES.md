@@ -1,5 +1,12 @@
 # Step 04 notes
 
+## Node HTTP parser diagnostic for the 431 investigation
+
+- **Implemented locally, not deployed:** `createCimdService` now handles Node `clientError` events caused by HTTP parser errors. For `HPE_HEADER_OVERFLOW`, it returns an empty `431` response with `x-cimd-relay-stage: node-parser` and emits only the fixed event `cimd_relay_parser_error` with the allowlisted code `HPE_HEADER_OVERFLOW`.
+- Parser-error responses do **not** carry `x-cimd-relay-auth: accepted`. The Worker logs `relayStage: "node-parser"` only when it receives that exact stage value, alongside the existing timestamp, correlation UUID, HTTP status, and authentication boolean. It strips both internal diagnostic headers before returning the response to Better Auth.
+- A recognized stage identifies the Node parser handler as the response path. A missing or unrecognized stage is inconclusive and must not be attributed to Render ingress, failed HMAC verification, or an upstream response without separate evidence. This change does not add an endpoint, change authentication, or expose request data.
+- **Validation:** `cd step-04-auth/cimd-node-service && npm test` passed **23/23**, including a real oversized-header request over a TCP socket; it returned HTTP 431 with the parser-stage marker and no authentication marker. The Worker suite passed **101/101**, including exact-value recognition, unknown-stage handling, and stripping the diagnostic header. Relay and Worker strict typechecks both passed. These are local results; nothing was deployed.
+
 ## Non-production OAuth redirect probe diagnosis
 
 - **Private relay acceptance marker (implemented locally):** after the relay validates the timestamp, HMAC signature, nonce freshness/replay state, and capacity, it sets `x-cimd-relay-auth: accepted`. This marker is attached to every response after acceptance, including forwarded upstream statuses such as 431 and relay-generated error statuses. Any same-named upstream header is removed before the relay sets its trusted marker. Before returning a response to Better Auth, the Worker reads only this exact header, logs `relayAuthAccepted: true|false` alongside the existing timestamp, correlation UUID and status, and strips the marker from the returned response. No arbitrary response headers or bodies are logged or propagated as the marker.
