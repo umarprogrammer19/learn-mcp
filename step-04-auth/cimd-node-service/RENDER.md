@@ -35,6 +35,8 @@ The Worker sends a random correlation UUID covered by the HMAC signature. After 
 
 ## Node parser diagnostic
 
+The Node server explicitly sets `maxHeaderSize` to **32 KiB** in `createServer` (up from Node's 16 KiB default) to allow a modestly larger bounded header block while investigating real CIMD requests. The server still caps parsed header fields at 20 with `server.maxHeadersCount`; the header-size limit is finite and must not be disabled or made unlimited. No request-body, timeout, response-size, authentication, nonce, URL-policy, redirect, or TLS setting is changed by this increase.
+
 The Node server handles HTTP parser errors before the relay application handler. For `HPE_HEADER_OVERFLOW`, it returns a minimal `431` response with the fixed `x-cimd-relay-stage: node-parser` header and emits `cimd_relay_parser_error` with the fixed parser code, bounded numeric measurements (`observedHeaderBytes`, `observedHeaderFieldCount`, and `largestHeaderFieldLineBytes`), and `measurementCompleteness`. The measurements exclude the request line, the terminating blank line, and any body. Field-line byte lengths exclude CRLF; aggregate bytes include each observed field line's CRLF. Node documents `clientError.rawPacket` as the current parser buffer, which may be partial, so measurements are labeled `partial_lower_bound` unless a valid complete header terminator is present. Parsing stops at the terminator or after a bounded 64 KiB scan. The raw buffer is used synchronously and never logged or retained.
 
 At service startup, the relay logs only the fixed `cimd_relay_http_config` event, `process.version`, and Node's effective `http.maxHeaderSize` value. No environment variables or other runtime configuration are logged.

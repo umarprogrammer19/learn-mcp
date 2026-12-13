@@ -1,6 +1,5 @@
 import {
   createServer,
-  maxHeaderSize,
   type IncomingMessage,
   type Server,
   type ServerResponse,
@@ -379,11 +378,14 @@ export function createCimdServiceHandler(options: HandlerOptions) {
 }
 
 export function createCimdService(options: HandlerOptions): Server {
-  const server = createServer(createCimdServiceHandler(options));
+  const server = createServer(
+    { maxHeaderSize: 32 * 1024 },
+    createCimdServiceHandler(options),
+  );
   console.info(JSON.stringify({
     event: "cimd_relay_http_config",
     nodeVersion: process.version,
-    maxHeaderSize,
+    maxHeaderSize: 32 * 1024,
   }));
   const logParserError = options.logParserError ?? ((event: RelayParserErrorEvent) => {
     console.warn(JSON.stringify(event));

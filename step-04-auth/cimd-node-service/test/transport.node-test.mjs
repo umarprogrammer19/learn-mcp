@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import net from "node:net";
-import { createServer, maxHeaderSize } from "node:http";
+import { createServer } from "node:http";
 import { after, before, test } from "node:test";
 import { createCimdRelayTransport } from "../dist/worker-client.js";
 import {
@@ -27,7 +27,7 @@ function sendRawRequest(port, requestBytes) {
     const socket = net.createConnection(port, "127.0.0.1");
     const chunks = [];
     socket.on("connect", () => {
-      socket.write(requestBytes);
+      socket.end(requestBytes);
     });
     socket.on("data", (chunk) => chunks.push(chunk));
     socket.on("end", () => resolve(Buffer.concat(chunks).toString("latin1")));
@@ -35,8 +35,12 @@ function sendRawRequest(port, requestBytes) {
   });
 }
 
-async function withParserServer(logParserError, requestBytes) {
-  const parserServer = createCimdService({ secret, logParserError });
+async function withParserServer(logParserError, requestBytes, serviceOptions = {}) {
+  const parserServer = createCimdService({
+    secret,
+    logParserError,
+    ...serviceOptions,
+  });
   await new Promise((resolve) => parserServer.listen(0, "127.0.0.1", resolve));
   const address = parserServer.address();
   assert.ok(address && typeof address !== "string");
@@ -66,8 +70,13 @@ test("relay startup logs only Node version and effective HTTP header limit", () 
   assert.deepEqual(JSON.parse(startupLogs[0]), {
     event: "cimd_relay_http_config",
     nodeVersion: process.version,
-    maxHeaderSize,
+    maxHeaderSize: 32 * 1024,
   });
+});
+
+test("relay configures a 32 KiB header-size limit and retains the 20-header cap", () => {
+  const configuredServer = createCimdService({ secret });
+  assert.equal(configuredServer.maxHeadersCount, 20);
 });
 
 function buildSignedRequest({
@@ -231,6 +240,54 @@ test("the Worker adapter signs requests and the Node service preserves body and 
   ]);
 });
 
+test("Node parser accepts a below-limit header block and reaches the authenticated handler", async () => {
+  const accepted = [];
+  const body = Buffer.from(JSON.stringify({
+    url: chatGptMetadata,
+    method: "GET",
+    headers: {},
+  }));
+  const timestamp = String(Date.now());
+  const nonce = randomUUID();
+  const correlationId = randomUUID();
+  const signature = signRequest(secret, {
+    timestamp,
+    nonce,
+    correlationId,
+    method: "POST",
+    path: "/v1/fetch",
+    body,
+  });
+  const fieldValue = "bounded-header-value-".repeat(1_000);
+  const requestHeaders = [
+    "POST /v1/fetch HTTP/1.1",
+    "Host: localhost",
+    "Content-Type: application/json",
+    `Content-Length: ${body.byteLength}`,
+    `X-Cimd-Timestamp: ${timestamp}`,
+    `X-Cimd-Nonce: ${nonce}`,
+    `X-Cimd-Signature: ${signature}`,
+    `X-Cimd-Correlation-Id: ${correlationId}`,
+    `X-Pad: ${fieldValue}`,
+    "",
+    "",
+  ].join("\r\n");
+  assert.ok(Buffer.byteLength(requestHeaders) < 32 * 1024);
+
+  const response = await withParserServer(
+    () => assert.fail("below-limit request must not trigger parser error"),
+    Buffer.concat([Buffer.from(requestHeaders), body]),
+    {
+      logAccepted: (event) => accepted.push(event),
+      fetchResource: async () => new Response("ok", { status: 200 }),
+    },
+  );
+  assert.match(response, /^HTTP\/1\.1 200\b/);
+  assert.equal(accepted.length, 1);
+  assert.equal(accepted[0].event, "cimd_relay_request_accepted");
+  assert.equal(accepted[0].correlationId, correlationId);
+});
+
 test("Node parser measures a single oversized field without logging its contents", async () => {
   const parserEvents = [];
   const sensitiveValue = "private-header-value-".repeat(2_000);
@@ -268,8 +325,8 @@ test("Node parser measures a single oversized field without logging its contents
       Buffer.byteLength(`Host: localhost\r\nX-Pad: ${sensitiveValue}\r\n`),
     );
   } else {
-    assert.ok(parserEvents[0].observedHeaderBytes > 15 * 1024);
-    assert.ok(parserEvents[0].largestHeaderFieldLineBytes > 15 * 1024);
+    assert.ok(parserEvents[0].observedHeaderBytes > 31 * 1024);
+    assert.ok(parserEvents[0].largestHeaderFieldLineBytes > 31 * 1024);
   }
   const safeLog = JSON.stringify(parserEvents[0]);
   assert.doesNotMatch(safeLog, /private-header-value|X-Pad|v1\/fetch|BODY-MUST-NOT-BE-MEASURED/);
@@ -279,7 +336,7 @@ test("Node parser measures a single oversized field without logging its contents
 test("Node parser measures aggregate size across multiple bounded fields", async () => {
   const parserEvents = [];
   const fields = Array.from({ length: 18 }, (_, index) =>
-    `X-Field-${index}: ${"v".repeat(1_000)}`,
+    `X-Field-${index}: ${"v".repeat(1_900)}`,
   );
   const response = await withParserServer(
     (event) => parserEvents.push(event),
@@ -301,7 +358,7 @@ test("Node parser measures aggregate size across multiple bounded fields", async
       Math.max(...fields.map((field) => Buffer.byteLength(field))),
     );
   } else {
-    assert.ok(parserEvents[0].observedHeaderBytes > 15 * 1024);
+    assert.ok(parserEvents[0].observedHeaderBytes > 31 * 1024);
     assert.ok(parserEvents[0].observedHeaderFieldCount > 10);
     assert.ok(parserEvents[0].largestHeaderFieldLineBytes < 2_000);
   }
