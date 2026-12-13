@@ -1,4 +1,10 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import {
+  createServer,
+  maxHeaderSize,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from "node:http";
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
@@ -11,6 +17,7 @@ const AUTH_MARKER_VALUE = "accepted";
 const PARSER_STAGE_HEADER = "x-cimd-relay-stage";
 const PARSER_STAGE_VALUE = "node-parser";
 const LOGGABLE_PARSER_ERROR_CODES = new Set(["HPE_HEADER_OVERFLOW"]);
+const PARSER_DIAGNOSTIC_SCAN_LIMIT = 64 * 1024;
 const REQUEST_BODY_LIMIT = 16 * 1024;
 const RESPONSE_BODY_LIMIT = 5 * 1024;
 const CLOCK_SKEW_MS = 30_000;
@@ -48,6 +55,84 @@ export interface RelayAcceptedEvent {
 export interface RelayParserErrorEvent {
   event: "cimd_relay_parser_error";
   code: "HPE_HEADER_OVERFLOW";
+  observedHeaderBytes: number;
+  observedHeaderFieldCount: number;
+  largestHeaderFieldLineBytes: number;
+  measurementCompleteness: "complete" | "partial_lower_bound";
+}
+
+export interface ParserHeaderMeasurements {
+  observedHeaderBytes: number;
+  observedHeaderFieldCount: number;
+  largestHeaderFieldLineBytes: number;
+  measurementCompleteness: "complete" | "partial_lower_bound";
+}
+
+export function measureParserHeaderBlock(rawPacket: Buffer): ParserHeaderMeasurements {
+  const scanEnd = Math.min(rawPacket.byteLength, PARSER_DIAGNOSTIC_SCAN_LIMIT);
+  let observedHeaderBytes = 0;
+  let observedHeaderFieldCount = 0;
+  let largestHeaderFieldLineBytes = 0;
+  let malformed = rawPacket.byteLength > scanEnd;
+
+  const requestLineEnd = rawPacket.indexOf("\r\n", 0, "latin1");
+  if (requestLineEnd < 0 || requestLineEnd + 2 > scanEnd) {
+    return {
+      observedHeaderBytes,
+      observedHeaderFieldCount,
+      largestHeaderFieldLineBytes,
+      measurementCompleteness: "partial_lower_bound",
+    };
+  }
+  if (rawPacket.indexOf(0x0d, 0) < requestLineEnd) malformed = true;
+
+  let lineStart = requestLineEnd + 2;
+  let terminatorFound = false;
+  while (lineStart < scanEnd) {
+    const lineFeed = rawPacket.indexOf(0x0a, lineStart);
+    if (lineFeed < 0 || lineFeed >= scanEnd) {
+      const partialLineBytes = scanEnd - lineStart;
+      if (partialLineBytes > 0) {
+        observedHeaderBytes = Math.min(
+          PARSER_DIAGNOSTIC_SCAN_LIMIT,
+          observedHeaderBytes + partialLineBytes,
+        );
+        observedHeaderFieldCount += 1;
+        largestHeaderFieldLineBytes = Math.max(largestHeaderFieldLineBytes, partialLineBytes);
+      }
+      malformed = true;
+      break;
+    }
+
+    const hasCrlf = lineFeed > lineStart && rawPacket[lineFeed - 1] === 0x0d;
+    const lineEnd = hasCrlf ? lineFeed - 1 : lineFeed;
+    const lineBytes = lineEnd - lineStart;
+    if (lineBytes === 0 && hasCrlf) {
+      terminatorFound = true;
+      break;
+    }
+
+    const hasEmbeddedCarriageReturn = rawPacket.indexOf(0x0d, lineStart) < lineEnd;
+    const hasFieldSeparator = rawPacket.indexOf(0x3a, lineStart) > lineStart;
+    if (!hasCrlf || hasEmbeddedCarriageReturn || !hasFieldSeparator) malformed = true;
+
+    observedHeaderBytes = Math.min(
+      PARSER_DIAGNOSTIC_SCAN_LIMIT,
+      observedHeaderBytes + lineBytes + (hasCrlf ? 2 : 1),
+    );
+    observedHeaderFieldCount += 1;
+    largestHeaderFieldLineBytes = Math.max(largestHeaderFieldLineBytes, lineBytes);
+    lineStart = lineFeed + 1;
+    if (!hasCrlf) break;
+  }
+
+  return {
+    observedHeaderBytes,
+    observedHeaderFieldCount,
+    largestHeaderFieldLineBytes,
+    measurementCompleteness:
+      terminatorFound && !malformed ? "complete" : "partial_lower_bound",
+  };
 }
 
 function send(response: ServerResponse, status: number, message = ""): void {
@@ -295,6 +380,11 @@ export function createCimdServiceHandler(options: HandlerOptions) {
 
 export function createCimdService(options: HandlerOptions): Server {
   const server = createServer(createCimdServiceHandler(options));
+  console.info(JSON.stringify({
+    event: "cimd_relay_http_config",
+    nodeVersion: process.version,
+    maxHeaderSize,
+  }));
   const logParserError = options.logParserError ?? ((event: RelayParserErrorEvent) => {
     console.warn(JSON.stringify(event));
   });
@@ -312,9 +402,14 @@ export function createCimdService(options: HandlerOptions): Server {
     if (socket.destroyed || !socket.writable || socket.writableEnded) return;
 
     if (LOGGABLE_PARSER_ERROR_CODES.has(code)) {
+      const rawPacket =
+        "rawPacket" in error && Buffer.isBuffer(error.rawPacket)
+          ? error.rawPacket
+          : Buffer.alloc(0);
       logParserError({
         event: "cimd_relay_parser_error",
         code: "HPE_HEADER_OVERFLOW",
+        ...measureParserHeaderBlock(rawPacket),
       });
     }
 

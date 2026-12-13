@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import net from "node:net";
-import { createServer } from "node:http";
+import { createServer, maxHeaderSize } from "node:http";
 import { after, before, test } from "node:test";
 import { createCimdRelayTransport } from "../dist/worker-client.js";
-import { createCimdService, createCimdServiceHandler } from "../dist/server.js";
+import {
+  createCimdService,
+  createCimdServiceHandler,
+  measureParserHeaderBlock,
+} from "../dist/server.js";
 import { signRequest } from "../dist/protocol.js";
 import { selectRequestHeaders, validateTarget } from "../dist/policy.js";
 
@@ -18,20 +22,53 @@ let fetchResource;
 let calls;
 let acceptedEvents;
 
-function sendOversizedHeader(port) {
+function sendRawRequest(port, requestBytes) {
   return new Promise((resolve, reject) => {
     const socket = net.createConnection(port, "127.0.0.1");
     const chunks = [];
     socket.on("connect", () => {
-      socket.write(
-        `POST /v1/fetch HTTP/1.1\r\nHost: localhost\r\nX-Pad: ${"a".repeat(64 * 1024)}\r\n\r\n`,
-      );
+      socket.write(requestBytes);
     });
     socket.on("data", (chunk) => chunks.push(chunk));
     socket.on("end", () => resolve(Buffer.concat(chunks).toString("latin1")));
     socket.on("error", reject);
   });
 }
+
+async function withParserServer(logParserError, requestBytes) {
+  const parserServer = createCimdService({ secret, logParserError });
+  await new Promise((resolve) => parserServer.listen(0, "127.0.0.1", resolve));
+  const address = parserServer.address();
+  assert.ok(address && typeof address !== "string");
+
+  try {
+    return await sendRawRequest(address.port, requestBytes);
+  } finally {
+    const closed = new Promise((resolve, reject) =>
+      parserServer.close((error) => error ? reject(error) : resolve()),
+    );
+    parserServer.closeAllConnections();
+    await closed;
+  }
+}
+
+test("relay startup logs only Node version and effective HTTP header limit", () => {
+  const originalInfo = console.info;
+  const startupLogs = [];
+  console.info = (message) => startupLogs.push(message);
+  try {
+    createCimdService({ secret });
+  } finally {
+    console.info = originalInfo;
+  }
+
+  assert.equal(startupLogs.length, 1);
+  assert.deepEqual(JSON.parse(startupLogs[0]), {
+    event: "cimd_relay_http_config",
+    nodeVersion: process.version,
+    maxHeaderSize,
+  });
+});
 
 function buildSignedRequest({
   url = chatGptMetadata,
@@ -194,32 +231,115 @@ test("the Worker adapter signs requests and the Node service preserves body and 
   ]);
 });
 
-test("Node parser header overflow is marked without claiming relay authentication", async () => {
+test("Node parser measures a single oversized field without logging its contents", async () => {
   const parserEvents = [];
-  const parserServer = createCimdService({
-    secret,
-    logParserError: (event) => parserEvents.push(event),
-  });
-  await new Promise((resolve) => parserServer.listen(0, "127.0.0.1", resolve));
-  const address = parserServer.address();
-  assert.ok(address && typeof address !== "string");
-
-  try {
-    const response = await sendOversizedHeader(address.port);
-    assert.match(response, /^HTTP\/1\.1 431\b/);
-    assert.match(response, /\r\nx-cimd-relay-stage: node-parser\r\n/i);
-    assert.doesNotMatch(response, /\r\nx-cimd-relay-auth:/i);
-    assert.deepEqual(parserEvents, [{
-      event: "cimd_relay_parser_error",
-      code: "HPE_HEADER_OVERFLOW",
-    }]);
-  } finally {
-    const closed = new Promise((resolve, reject) =>
-      parserServer.close((error) => error ? reject(error) : resolve()),
+  const sensitiveValue = "private-header-value-".repeat(2_000);
+  const response = await withParserServer(
+    (event) => parserEvents.push(event),
+    `POST /v1/fetch HTTP/1.1\r\nHost: localhost\r\nX-Pad: ${sensitiveValue}\r\n\r\nBODY-MUST-NOT-BE-MEASURED`,
+  );
+  assert.match(response, /^HTTP\/1\.1 431\b/);
+  assert.match(response, /\r\nx-cimd-relay-stage: node-parser\r\n/i);
+  assert.doesNotMatch(response, /\r\nx-cimd-relay-auth:/i);
+  assert.equal(parserEvents.length, 1);
+  assert.deepEqual(Object.keys(parserEvents[0]).sort(), [
+    "code",
+    "event",
+    "largestHeaderFieldLineBytes",
+    "measurementCompleteness",
+    "observedHeaderBytes",
+    "observedHeaderFieldCount",
+  ]);
+  assert.equal(parserEvents[0].event, "cimd_relay_parser_error");
+  assert.equal(parserEvents[0].code, "HPE_HEADER_OVERFLOW");
+  assert.ok(parserEvents[0].observedHeaderBytes > 0);
+  assert.ok(parserEvents[0].observedHeaderBytes <= 64 * 1024);
+  assert.equal(parserEvents[0].observedHeaderFieldCount, 2);
+  assert.ok(["complete", "partial_lower_bound"].includes(
+    parserEvents[0].measurementCompleteness,
+  ));
+  if (parserEvents[0].measurementCompleteness === "complete") {
+    assert.equal(
+      parserEvents[0].largestHeaderFieldLineBytes,
+      Buffer.byteLength(`X-Pad: ${sensitiveValue}`),
     );
-    parserServer.closeAllConnections();
-    await closed;
+    assert.equal(
+      parserEvents[0].observedHeaderBytes,
+      Buffer.byteLength(`Host: localhost\r\nX-Pad: ${sensitiveValue}\r\n`),
+    );
+  } else {
+    assert.ok(parserEvents[0].observedHeaderBytes > 15 * 1024);
+    assert.ok(parserEvents[0].largestHeaderFieldLineBytes > 15 * 1024);
   }
+  const safeLog = JSON.stringify(parserEvents[0]);
+  assert.doesNotMatch(safeLog, /private-header-value|X-Pad|v1\/fetch|BODY-MUST-NOT-BE-MEASURED/);
+  assert.doesNotMatch(safeLog, new RegExp(sensitiveValue.slice(0, 40)));
+});
+
+test("Node parser measures aggregate size across multiple bounded fields", async () => {
+  const parserEvents = [];
+  const fields = Array.from({ length: 18 }, (_, index) =>
+    `X-Field-${index}: ${"v".repeat(1_000)}`,
+  );
+  const response = await withParserServer(
+    (event) => parserEvents.push(event),
+    `POST /v1/fetch HTTP/1.1\r\nHost: localhost\r\n${fields.join("\r\n")}\r\n\r\n`,
+  );
+
+  assert.match(response, /^HTTP\/1\.1 431\b/);
+  assert.equal(parserEvents.length, 1);
+  assert.ok(["complete", "partial_lower_bound"].includes(
+    parserEvents[0].measurementCompleteness,
+  ));
+  if (parserEvents[0].measurementCompleteness === "complete") {
+    assert.equal(parserEvents[0].observedHeaderBytes, Buffer.byteLength(
+      `Host: localhost\r\n${fields.join("\r\n")}\r\n`,
+    ));
+    assert.equal(parserEvents[0].observedHeaderFieldCount, fields.length + 1);
+    assert.equal(
+      parserEvents[0].largestHeaderFieldLineBytes,
+      Math.max(...fields.map((field) => Buffer.byteLength(field))),
+    );
+  } else {
+    assert.ok(parserEvents[0].observedHeaderBytes > 15 * 1024);
+    assert.ok(parserEvents[0].observedHeaderFieldCount > 10);
+    assert.ok(parserEvents[0].largestHeaderFieldLineBytes < 2_000);
+  }
+  assert.doesNotMatch(JSON.stringify(parserEvents[0]), /X-Field|v{20}/);
+});
+
+test("partial and malformed parser packets report lower-bound measurements", () => {
+  const partial = measureParserHeaderBlock(Buffer.from(
+    "POST /private-resource HTTP/1.1\r\nX-Trace: visible-prefix",
+  ));
+  assert.deepEqual(partial, {
+    observedHeaderBytes: Buffer.byteLength("X-Trace: visible-prefix"),
+    observedHeaderFieldCount: 1,
+    largestHeaderFieldLineBytes: Buffer.byteLength("X-Trace: visible-prefix"),
+    measurementCompleteness: "partial_lower_bound",
+  });
+
+  const malformed = measureParserHeaderBlock(Buffer.from(
+    "POST /private-resource HTTP/1.1\r\nMalformed Field\r\n\r\n",
+  ));
+  assert.equal(malformed.observedHeaderFieldCount, 1);
+  assert.equal(malformed.largestHeaderFieldLineBytes, Buffer.byteLength("Malformed Field"));
+  assert.equal(malformed.measurementCompleteness, "partial_lower_bound");
+});
+
+test("header measurements stop at the header terminator and exclude body bytes", () => {
+  const packet = Buffer.from(
+    "POST /private-resource HTTP/1.1\r\nX-Key: abc\r\nCookie: secret-cookie\r\n\r\nBODY-SECRET",
+  );
+  const measurements = measureParserHeaderBlock(packet);
+  assert.deepEqual(measurements, {
+    observedHeaderBytes: Buffer.byteLength("X-Key: abc\r\nCookie: secret-cookie\r\n"),
+    observedHeaderFieldCount: 2,
+    largestHeaderFieldLineBytes: Buffer.byteLength("Cookie: secret-cookie"),
+    measurementCompleteness: "complete",
+  });
+  assert.equal(JSON.stringify(measurements).includes("BODY-SECRET"), false);
+  assert.equal(JSON.stringify(measurements).includes("secret-cookie"), false);
 });
 
 test("the Worker logs a false relay-auth marker and strips it before returning", async () => {

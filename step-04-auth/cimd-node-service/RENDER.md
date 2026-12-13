@@ -35,9 +35,11 @@ The Worker sends a random correlation UUID covered by the HMAC signature. After 
 
 ## Node parser diagnostic
 
-The Node server handles HTTP parser errors before the relay application handler. For `HPE_HEADER_OVERFLOW`, it returns a minimal `431` response with the fixed `x-cimd-relay-stage: node-parser` header and emits only `{"event":"cimd_relay_parser_error","code":"HPE_HEADER_OVERFLOW"}`. This response never carries `x-cimd-relay-auth: accepted`: parser failures have not passed relay authentication. The Worker recognizes only the exact `node-parser` stage value, logs it alongside the existing status and correlation UUID, and strips the diagnostic header before returning the response to Better Auth.
+The Node server handles HTTP parser errors before the relay application handler. For `HPE_HEADER_OVERFLOW`, it returns a minimal `431` response with the fixed `x-cimd-relay-stage: node-parser` header and emits `cimd_relay_parser_error` with the fixed parser code, bounded numeric measurements (`observedHeaderBytes`, `observedHeaderFieldCount`, and `largestHeaderFieldLineBytes`), and `measurementCompleteness`. The measurements exclude the request line, the terminating blank line, and any body. Field-line byte lengths exclude CRLF; aggregate bytes include each observed field line's CRLF. Node documents `clientError.rawPacket` as the current parser buffer, which may be partial, so measurements are labeled `partial_lower_bound` unless a valid complete header terminator is present. Parsing stops at the terminator or after a bounded 64 KiB scan. The raw buffer is used synchronously and never logged or retained.
 
-Seeing `relayStage: "node-parser"` is evidence that this response passed through the Node parser-error handler. An absent or unrecognized stage is inconclusive; it does not identify Render ingress, prove HMAC rejection, or prove that a particular upstream responded. The diagnostic is local code until the relay and isolated Worker are separately deployed.
+At service startup, the relay logs only the fixed `cimd_relay_http_config` event, `process.version`, and Node's effective `http.maxHeaderSize` value. No environment variables or other runtime configuration are logged.
+
+Seeing `relayStage: "node-parser"` is evidence that this response passed through the Node parser-error handler. An absent or unrecognized stage is inconclusive; it does not identify Render ingress, prove HMAC rejection, or prove that a particular upstream responded. The measurements can distinguish a large observed individual field line from many individually smaller lines contributing to aggregate size, but incomplete captures are only lower bounds and do not prove the missing portion's size or contents.
 
 ## Before using the service
 
