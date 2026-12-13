@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
+import net from "node:net";
 import { createServer } from "node:http";
 import { after, before, test } from "node:test";
 import { createCimdRelayTransport } from "../dist/worker-client.js";
-import { createCimdServiceHandler } from "../dist/server.js";
+import { createCimdService, createCimdServiceHandler } from "../dist/server.js";
 import { signRequest } from "../dist/protocol.js";
 import { selectRequestHeaders, validateTarget } from "../dist/policy.js";
 
@@ -16,6 +17,21 @@ let endpoint;
 let fetchResource;
 let calls;
 let acceptedEvents;
+
+function sendOversizedHeader(port) {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection(port, "127.0.0.1");
+    const chunks = [];
+    socket.on("connect", () => {
+      socket.write(
+        `POST /v1/fetch HTTP/1.1\r\nHost: localhost\r\nX-Pad: ${"a".repeat(64 * 1024)}\r\n\r\n`,
+      );
+    });
+    socket.on("data", (chunk) => chunks.push(chunk));
+    socket.on("end", () => resolve(Buffer.concat(chunks).toString("latin1")));
+    socket.on("error", reject);
+  });
+}
 
 function buildSignedRequest({
   url = chatGptMetadata,
@@ -64,6 +80,7 @@ before(async () => {
         "content-type": "application/json",
         etag: '"client-v1"',
         "x-internal": "not-forwarded",
+        "x-cimd-relay-stage": "node-parser",
       },
     });
   };
@@ -143,6 +160,7 @@ test("the Worker adapter signs requests and the Node service preserves body and 
   assert.equal(response.headers.get("etag"), '"client-v1"');
   assert.equal(response.headers.get("cache-control"), "public, max-age=60");
   assert.equal(response.headers.get("x-internal"), null);
+  assert.equal(response.headers.get("x-cimd-relay-stage"), null);
   assert.deepEqual(await response.json(), { client_name: "test" });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, chatGptMetadata);
@@ -163,15 +181,45 @@ test("the Worker adapter signs requests and the Node service preserves body and 
   assert.equal(workerEvents.at(-1).correlationId, relayCorrelationId);
   assert.equal(workerEvents.at(-1).status, 200);
   assert.equal(workerEvents.at(-1).relayAuthAccepted, true);
+  assert.equal(workerEvents.at(-1).relayStage, null);
   assert.equal(response.headers.get(relayAuthHeader), null);
   assert.match(workerEvents.at(-1).timestamp, /^\d{4}-\d\d-\d\dT/);
   assert.deepEqual(Object.keys(workerEvents.at(-1)).sort(), [
     "correlationId",
     "event",
     "relayAuthAccepted",
+    "relayStage",
     "status",
     "timestamp",
   ]);
+});
+
+test("Node parser header overflow is marked without claiming relay authentication", async () => {
+  const parserEvents = [];
+  const parserServer = createCimdService({
+    secret,
+    logParserError: (event) => parserEvents.push(event),
+  });
+  await new Promise((resolve) => parserServer.listen(0, "127.0.0.1", resolve));
+  const address = parserServer.address();
+  assert.ok(address && typeof address !== "string");
+
+  try {
+    const response = await sendOversizedHeader(address.port);
+    assert.match(response, /^HTTP\/1\.1 431\b/);
+    assert.match(response, /\r\nx-cimd-relay-stage: node-parser\r\n/i);
+    assert.doesNotMatch(response, /\r\nx-cimd-relay-auth:/i);
+    assert.deepEqual(parserEvents, [{
+      event: "cimd_relay_parser_error",
+      code: "HPE_HEADER_OVERFLOW",
+    }]);
+  } finally {
+    const closed = new Promise((resolve, reject) =>
+      parserServer.close((error) => error ? reject(error) : resolve()),
+    );
+    parserServer.closeAllConnections();
+    await closed;
+  }
 });
 
 test("the Worker logs a false relay-auth marker and strips it before returning", async () => {
@@ -194,9 +242,44 @@ test("the Worker logs a false relay-auth marker and strips it before returning",
     "correlationId",
     "event",
     "relayAuthAccepted",
+    "relayStage",
     "status",
     "timestamp",
   ]);
+  assert.equal(workerEvents.at(-1).relayStage, null);
+});
+
+test("the Worker logs only the recognized parser stage and strips diagnostic headers", async () => {
+  const workerEvents = [];
+  const responses = [
+    new Response("", {
+      status: 431,
+      headers: { "x-cimd-relay-stage": "node-parser" },
+    }),
+    new Response("", {
+      status: 431,
+      headers: { "x-cimd-relay-stage": "unrecognized-stage" },
+    }),
+  ];
+  const transport = createCimdRelayTransport({
+    endpoint,
+    secret,
+    fetcher: async () => responses.shift(),
+    log: (event) => workerEvents.push(event),
+  });
+
+  const recognized = await transport(chatGptMetadata);
+  assert.equal(recognized.status, 431);
+  assert.equal(recognized.headers.get("x-cimd-relay-stage"), null);
+  assert.equal(recognized.headers.get(relayAuthHeader), null);
+  assert.equal(workerEvents.at(-1).relayAuthAccepted, false);
+  assert.equal(workerEvents.at(-1).relayStage, "node-parser");
+
+  const unrecognized = await transport(chatGptMetadata);
+  assert.equal(unrecognized.status, 431);
+  assert.equal(unrecognized.headers.get("x-cimd-relay-stage"), null);
+  assert.equal(workerEvents.at(-1).relayAuthAccepted, false);
+  assert.equal(workerEvents.at(-1).relayStage, null);
 });
 
 test("missing, expired, replayed, and tampered signatures are rejected", async () => {
