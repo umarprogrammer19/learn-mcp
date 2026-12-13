@@ -74,9 +74,9 @@ test("relay startup logs only Node version and effective HTTP header limit", () 
   });
 });
 
-test("relay configures a 32 KiB header-size limit and retains the 20-header cap", () => {
+test("relay configures a 32 KiB header-size limit and one sentinel above its 32-header cap", () => {
   const configuredServer = createCimdService({ secret });
-  assert.equal(configuredServer.maxHeadersCount, 20);
+  assert.equal(configuredServer.maxHeadersCount, 33);
 });
 
 function buildSignedRequest({
@@ -111,6 +111,48 @@ function buildSignedRequest({
     body,
     redirect: "manual",
   });
+}
+
+function buildRawSignedRequest(headerCount) {
+  const body = Buffer.from(JSON.stringify({
+    url: chatGptMetadata,
+    method: "GET",
+    headers: {},
+  }));
+  const timestamp = String(Date.now());
+  const nonce = randomUUID();
+  const correlationId = randomUUID();
+  const signature = signRequest(secret, {
+    timestamp,
+    nonce,
+    correlationId,
+    method: "POST",
+    path: "/v1/fetch",
+    body,
+  });
+  const fields = [
+    "Host: localhost",
+    "Content-Type: application/json",
+    `Content-Length: ${body.byteLength}`,
+    `X-Cimd-Timestamp: ${timestamp}`,
+    `X-Cimd-Nonce: ${nonce}`,
+    `X-Cimd-Signature: ${signature}`,
+    `X-Cimd-Correlation-Id: ${correlationId}`,
+  ];
+  while (fields.length < headerCount) {
+    fields.push(`X-Pad-${fields.length}: bounded`);
+  }
+  const requestHeaders = [
+    "POST /v1/fetch HTTP/1.1",
+    ...fields,
+    "",
+    "",
+  ].join("\r\n");
+  return {
+    correlationId,
+    request: Buffer.concat([Buffer.from(requestHeaders), body]),
+    requestHeaderBytes: Buffer.byteLength(requestHeaders),
+  };
 }
 
 before(async () => {
@@ -240,43 +282,15 @@ test("the Worker adapter signs requests and the Node service preserves body and 
   ]);
 });
 
-test("Node parser accepts a below-limit header block and reaches the authenticated handler", async () => {
+test("Node parser accepts 32 headers and reaches the authenticated handler", async () => {
   const accepted = [];
-  const body = Buffer.from(JSON.stringify({
-    url: chatGptMetadata,
-    method: "GET",
-    headers: {},
-  }));
-  const timestamp = String(Date.now());
-  const nonce = randomUUID();
-  const correlationId = randomUUID();
-  const signature = signRequest(secret, {
-    timestamp,
-    nonce,
-    correlationId,
-    method: "POST",
-    path: "/v1/fetch",
-    body,
-  });
-  const fieldValue = "bounded-header-value-".repeat(1_000);
-  const requestHeaders = [
-    "POST /v1/fetch HTTP/1.1",
-    "Host: localhost",
-    "Content-Type: application/json",
-    `Content-Length: ${body.byteLength}`,
-    `X-Cimd-Timestamp: ${timestamp}`,
-    `X-Cimd-Nonce: ${nonce}`,
-    `X-Cimd-Signature: ${signature}`,
-    `X-Cimd-Correlation-Id: ${correlationId}`,
-    `X-Pad: ${fieldValue}`,
-    "",
-    "",
-  ].join("\r\n");
-  assert.ok(Buffer.byteLength(requestHeaders) < 32 * 1024);
+  const { correlationId, request, requestHeaderBytes } =
+    buildRawSignedRequest(32);
+  assert.ok(requestHeaderBytes < 32 * 1024);
 
   const response = await withParserServer(
     () => assert.fail("below-limit request must not trigger parser error"),
-    Buffer.concat([Buffer.from(requestHeaders), body]),
+    request,
     {
       logAccepted: (event) => accepted.push(event),
       fetchResource: async () => new Response("ok", { status: 200 }),
@@ -286,6 +300,23 @@ test("Node parser accepts a below-limit header block and reaches the authenticat
   assert.equal(accepted.length, 1);
   assert.equal(accepted[0].event, "cimd_relay_request_accepted");
   assert.equal(accepted[0].correlationId, correlationId);
+});
+
+test("relay rejects more than 32 headers with the safe count-limit diagnostic", async () => {
+  const { request, requestHeaderBytes } = buildRawSignedRequest(33);
+  assert.ok(requestHeaderBytes < 32 * 1024);
+
+  const response = await withParserServer(
+    () => {},
+    request,
+    {
+      logAccepted: () => assert.fail("over-limit request must not reach authentication"),
+      fetchResource: async () => assert.fail("over-limit request must not fetch"),
+    },
+  );
+  assert.match(response, /^HTTP\/1\.1 431\b/);
+  assert.match(response, /\r\nx-cimd-relay-stage: node-header-count\r\n/i);
+  assert.doesNotMatch(response, /\r\nx-cimd-relay-auth:/i);
 });
 
 test("Node parser measures a single oversized field without logging its contents", async () => {
@@ -426,12 +457,16 @@ test("the Worker logs a false relay-auth marker and strips it before returning",
   assert.equal(workerEvents.at(-1).relayStage, null);
 });
 
-test("the Worker logs only the recognized parser stage and strips diagnostic headers", async () => {
+test("the Worker logs only recognized fixed relay stages and strips diagnostic headers", async () => {
   const workerEvents = [];
   const responses = [
     new Response("", {
       status: 431,
       headers: { "x-cimd-relay-stage": "node-parser" },
+    }),
+    new Response("", {
+      status: 431,
+      headers: { "x-cimd-relay-stage": "node-header-count" },
     }),
     new Response("", {
       status: 431,
@@ -451,6 +486,12 @@ test("the Worker logs only the recognized parser stage and strips diagnostic hea
   assert.equal(recognized.headers.get(relayAuthHeader), null);
   assert.equal(workerEvents.at(-1).relayAuthAccepted, false);
   assert.equal(workerEvents.at(-1).relayStage, "node-parser");
+
+  const headerCountExceeded = await transport(chatGptMetadata);
+  assert.equal(headerCountExceeded.status, 431);
+  assert.equal(headerCountExceeded.headers.get("x-cimd-relay-stage"), null);
+  assert.equal(workerEvents.at(-1).relayAuthAccepted, false);
+  assert.equal(workerEvents.at(-1).relayStage, "node-header-count");
 
   const unrecognized = await transport(chatGptMetadata);
   assert.equal(unrecognized.status, 431);

@@ -21,7 +21,7 @@ export interface WorkerRelayResponseEvent {
   correlationId: string;
   status: number;
   relayAuthAccepted: boolean;
-  relayStage: "node-parser" | null;
+  relayStage: "node-parser" | "node-header-count" | null;
 }
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -142,9 +142,10 @@ export function createCimdRelayTransport(
     });
     const relayAuthAccepted =
       response.headers.get("x-cimd-relay-auth") === "accepted";
+    const stage = response.headers.get("x-cimd-relay-stage");
     const relayStage =
-      response.headers.get("x-cimd-relay-stage") === "node-parser"
-        ? "node-parser"
+      stage === "node-parser" || stage === "node-header-count"
+        ? stage
         : null;
     log({
       event: "cimd_relay_response_received",

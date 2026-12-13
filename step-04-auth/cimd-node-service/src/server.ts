@@ -15,6 +15,9 @@ const AUTH_MARKER_HEADER = "x-cimd-relay-auth";
 const AUTH_MARKER_VALUE = "accepted";
 const PARSER_STAGE_HEADER = "x-cimd-relay-stage";
 const PARSER_STAGE_VALUE = "node-parser";
+const HEADER_COUNT_STAGE_VALUE = "node-header-count";
+const MAX_HEADER_FIELDS = 32;
+const MAX_PARSED_HEADER_FIELDS = MAX_HEADER_FIELDS + 1;
 const LOGGABLE_PARSER_ERROR_CODES = new Set(["HPE_HEADER_OVERFLOW"]);
 const PARSER_DIAGNOSTIC_SCAN_LIMIT = 64 * 1024;
 const REQUEST_BODY_LIMIT = 16 * 1024;
@@ -227,6 +230,14 @@ export function createCimdServiceHandler(options: HandlerOptions) {
   let inFlight = 0;
 
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    if (request.rawHeaders.length / 2 > MAX_HEADER_FIELDS) {
+      response.writeHead(431, {
+        connection: "close",
+        [PARSER_STAGE_HEADER]: HEADER_COUNT_STAGE_VALUE,
+      }).end();
+      return;
+    }
+
     if (request.method === "GET" && request.url === "/health") {
       send(response, 200, "ok");
       return;
@@ -378,9 +389,10 @@ export function createCimdServiceHandler(options: HandlerOptions) {
 }
 
 export function createCimdService(options: HandlerOptions): Server {
+  const serviceHandler = createCimdServiceHandler(options);
   const server = createServer(
     { maxHeaderSize: 32 * 1024 },
-    createCimdServiceHandler(options),
+    serviceHandler,
   );
   console.info(JSON.stringify({
     event: "cimd_relay_http_config",
@@ -427,7 +439,8 @@ export function createCimdService(options: HandlerOptions): Server {
   server.headersTimeout = 2_000;
   server.requestTimeout = 7_000;
   server.keepAliveTimeout = 5_000;
-  server.maxHeadersCount = 20;
+  // Keep one sentinel field so the handler can reject counts above 32 explicitly.
+  server.maxHeadersCount = MAX_PARSED_HEADER_FIELDS;
   return server;
 }
 
