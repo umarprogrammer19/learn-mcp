@@ -128,6 +128,9 @@ describe("Step 05 MCP server (read-only Neon sales tools)", () => {
       };
       expect(structured.columns.length).toBeGreaterThan(0);
       expect(structured.constraints.length).toBeGreaterThan(0);
+
+      const textJson = JSON.parse((result.content[0] as { text: string }).text);
+      expect(textJson).toEqual(structured);
     } finally {
       await client.close();
     }
@@ -184,6 +187,15 @@ describe("Step 05 MCP server (read-only Neon sales tools)", () => {
         "step-05-regression-org",
       );
       expect((resA.structuredContent as { rows: Array<{ revenue: string }> }).rows[0]?.revenue).toBe("315.00");
+      const resATextJson = JSON.parse((resA.content[0] as { text: string }).text) as {
+        orgId: string;
+        rowCount: number;
+        rows: Array<{ month: string; revenue: string }>;
+      };
+      expect(resATextJson).toEqual(resA.structuredContent);
+      expect(resATextJson.rows[0]?.month).toBe("2026-01");
+      expect(resATextJson.rows[0]?.revenue).toBe("315.00");
+
       expect((resB.structuredContent as { orgId: string; rows: Array<{ revenue: string }> }).orgId).toBe(
         "step-05-other-org",
       );
@@ -214,6 +226,32 @@ describe("Step 05 MCP server (read-only Neon sales tools)", () => {
         expect(text).not.toContain("top-secret-pw");
         expect(text).not.toContain("postgresql://");
       }
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("compare_designs revenue_and_line_counts returns full flatSummary and normalizedSummary in content[0].text", async () => {
+    const executor: SqlQueryExecutor = async (sql) => {
+      if (sql.includes("FROM staging.flat_sales")) {
+        return [{ row_count: 20, total_revenue: "6135.00" }];
+      }
+      if (sql.includes("FROM public.order_items")) {
+        return [{ line_count: 22, total_revenue: "6135.00" }];
+      }
+      return [];
+    };
+    const { client, callTool } = await connect(undefined, executor);
+    try {
+      const result = await callTool("compare_designs", { question: "revenue_and_line_counts" });
+      expect(result.isError).not.toBe(true);
+      const textJson = JSON.parse((result.content[0] as { text: string }).text) as {
+        flatSummary: { row_count: number; total_revenue: string };
+        normalizedSummary: { line_count: number; total_revenue: string };
+      };
+      expect(textJson).toEqual(result.structuredContent);
+      expect(textJson.flatSummary).toEqual({ row_count: 20, total_revenue: "6135.00" });
+      expect(textJson.normalizedSummary).toEqual({ line_count: 22, total_revenue: "6135.00" });
     } finally {
       await client.close();
     }

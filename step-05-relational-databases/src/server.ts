@@ -32,6 +32,18 @@ function safeDatabaseError() {
   return errorResult("Database query failed. Please verify the Neon database configuration and try again.");
 }
 
+function jsonToolResult<T extends Record<string, unknown>>(payload: T) {
+  return {
+    content: [
+      {
+        type: "text" as const,
+        text: JSON.stringify(payload, null, 2),
+      },
+    ],
+    structuredContent: payload,
+  };
+}
+
 // The factory. The handler calls it for every request, so each request gets its
 // own server. Tools access bindings via `env` from cloudflare:workers.
 // Never move the McpServer outside this function.
@@ -78,15 +90,7 @@ export function createServer(
 
       try {
         const schema = await runDescribeSchema(getExecutor());
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Described ${schema.columns.length} columns and ${schema.constraints.length} constraints across 5 normalized 3NF tables (customers, categories, products, orders, order_items).`,
-            },
-          ],
-          structuredContent: schema,
-        };
+        return jsonToolResult(schema);
       } catch {
         return safeDatabaseError();
       }
@@ -123,15 +127,7 @@ export function createServer(
           tenant.organizationId,
           question,
         );
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Answered "${question}" for organization (${result.rowCount} row(s)).`,
-            },
-          ],
-          structuredContent: result,
-        };
+        return jsonToolResult(result);
       } catch {
         return safeDatabaseError();
       }
@@ -168,15 +164,7 @@ export function createServer(
           tenant.organizationId,
           question,
         );
-        return {
-          content: [
-            {
-              type: "text",
-              text: comparison.explanation,
-            },
-          ],
-          structuredContent: comparison,
-        };
+        return jsonToolResult(comparison);
       } catch {
         return safeDatabaseError();
       }
