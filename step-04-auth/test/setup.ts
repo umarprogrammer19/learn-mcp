@@ -1,9 +1,12 @@
 import { env } from "cloudflare:workers";
 import migrationsSql from "../migrations/initial.sql?raw";
+import relayNoncesSql from "../migrations/0002_relay_nonces.sql?raw";
 
 await (async () => {
   await env.DB.exec(migrationsSql as string);
+  await env.DB.exec(relayNoncesSql as string);
   await env.DB_SCHEMA_TMP.exec(migrationsSql as string);
+  await env.DB_SCHEMA_TMP.exec(relayNoncesSql as string);
 
   const now = new Date().toISOString();
   await env.DB

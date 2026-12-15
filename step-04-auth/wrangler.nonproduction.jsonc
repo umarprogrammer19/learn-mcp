@@ -24,6 +24,6 @@
   "vars": {
     "ENVIRONMENT": "development",
     "BETTER_AUTH_URL": "https://learn-mcp-step-04-cimd-test.uf-firstmcp.workers.dev",
-    "CIMD_RELAY_URL": "https://step-04-cimd-node-relay.onrender.com/v1/fetch"
+    "CIMD_RELAY_URL": "https://step-04-cimd-node-relay.onrender.com/v1/nonproduction/fetch"
   }
 }

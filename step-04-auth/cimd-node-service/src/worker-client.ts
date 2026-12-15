@@ -1,6 +1,6 @@
 import type { CimdOptions } from "@better-auth/cimd";
 
-const RELAY_PATH = "/v1/fetch";
+const ALLOWED_RELAY_PATHS = new Set(["/v1/fetch", "/v1/nonproduction/fetch"]);
 const MAX_SECRET_LENGTH = 4096;
 const ALLOWED_HEADERS = new Set(["accept", "if-none-match", "if-modified-since"]);
 const ALLOWED_RESOURCES = new Map<string, ReadonlySet<string>>([
@@ -47,9 +47,9 @@ function validateRelayEndpoint(value: string): URL {
     url.password !== "" ||
     url.search !== "" ||
     url.hash !== "" ||
-    url.pathname !== RELAY_PATH
+    !ALLOWED_RELAY_PATHS.has(url.pathname)
   ) {
-    throw new TypeError("The CIMD relay endpoint must be HTTPS and end in /v1/fetch");
+    throw new TypeError("The CIMD relay endpoint must be HTTPS and end in /v1/fetch or /v1/nonproduction/fetch");
   }
   return url;
 }
@@ -124,7 +124,7 @@ export function createCimdRelayTransport(
     const correlationId = crypto.randomUUID();
     const signature = await sign(
       options.secret,
-      `${timestamp}\n${nonce}\n${correlationId}\nPOST\n${RELAY_PATH}\n${toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", toArrayBuffer(body))))}`,
+      `${timestamp}\n${nonce}\n${correlationId}\nPOST\n${endpoint.pathname}\n${toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", toArrayBuffer(body))))}`,
     );
 
     const response = await fetcher(endpoint, {

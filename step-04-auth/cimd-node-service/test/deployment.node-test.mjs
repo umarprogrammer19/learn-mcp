@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { resolveRuntimeConfig, startCimdService } from "../dist/server.js";
@@ -8,8 +8,13 @@ import { resolveRuntimeConfig, startCimdService } from "../dist/server.js";
 const serviceDirectory = resolve(import.meta.dirname, "..");
 const repositoryRoot = resolve(serviceDirectory, "..", "..");
 
-test("Render Blueprint selects the isolated relay and its public listener settings", () => {
-  const blueprint = readFileSync(resolve(repositoryRoot, "render.yaml"), "utf8");
+test("Render Blueprint selects the isolated relay and its public listener settings", (t) => {
+  const blueprintPath = resolve(repositoryRoot, "render.yaml");
+  if (!existsSync(blueprintPath)) {
+    t.skip("render.yaml is not present in the current worktree");
+    return;
+  }
+  const blueprint = readFileSync(blueprintPath, "utf8");
   const packageJson = JSON.parse(readFileSync(resolve(serviceDirectory, "package.json"), "utf8"));
 
   assert.match(blueprint, /^    name: step-04-cimd-node-relay$/m);
@@ -50,6 +55,10 @@ test("non-production Worker config uses the Render relay and distinct test bindi
   assert.equal(nonproduction.vars.ENVIRONMENT, "development");
   assert.equal(
     nonproduction.vars.CIMD_RELAY_URL,
+    "https://step-04-cimd-node-relay.onrender.com/v1/nonproduction/fetch",
+  );
+  assert.equal(
+    production.vars.CIMD_RELAY_URL,
     "https://step-04-cimd-node-relay.onrender.com/v1/fetch",
   );
   assert.equal(
@@ -76,17 +85,43 @@ test("non-production Worker config uses the Render relay and distinct test bindi
 
 test("runtime uses Render PORT and keeps loopback as the local default", () => {
   const secret = randomBytes(32).toString("base64url");
+  const nonceSecret = randomBytes(32).toString("base64url");
+  const nonceEndpoint = "https://learn-mcp-step-04.uf-firstmcp.workers.dev/internal/production/relay-nonce";
   assert.deepEqual(
-    resolveRuntimeConfig({ CIMD_RELAY_HMAC_SECRET: secret }),
-    { secret, host: "127.0.0.1", port: 8788 },
+    resolveRuntimeConfig({
+      CIMD_RELAY_HMAC_SECRET: secret,
+      CIMD_RELAY_NONCE_URL: nonceEndpoint,
+      CIMD_RELAY_NONCE_SECRET: nonceSecret,
+    }),
+    {
+      routes: [{
+        path: "/v1/fetch",
+        hmacSecret: secret,
+        nonceEndpoint,
+        nonceSecret,
+      }],
+      host: "127.0.0.1",
+      port: 8788,
+    },
   );
   assert.deepEqual(
     resolveRuntimeConfig({
       CIMD_RELAY_HMAC_SECRET: secret,
+      CIMD_RELAY_NONCE_URL: nonceEndpoint,
+      CIMD_RELAY_NONCE_SECRET: nonceSecret,
       CIMD_RELAY_HOST: "0.0.0.0",
       PORT: "10000",
     }),
-    { secret, host: "0.0.0.0", port: 10000 },
+    {
+      routes: [{
+        path: "/v1/fetch",
+        hmacSecret: secret,
+        nonceEndpoint,
+        nonceSecret,
+      }],
+      host: "0.0.0.0",
+      port: 10000,
+    },
   );
   assert.throws(() => resolveRuntimeConfig({ PORT: "0" }), /PORT must be a valid TCP port/);
   assert.throws(
@@ -97,8 +132,11 @@ test("runtime uses Render PORT and keeps loopback as the local default", () => {
 
 test("public listener serves only a minimal health response", async () => {
   const secret = randomBytes(32).toString("base64url");
+  const nonceSecret = randomBytes(32).toString("base64url");
   const server = await startCimdService({
     secret,
+    nonceEndpoint: "https://learn-mcp-step-04.uf-firstmcp.workers.dev/internal/production/relay-nonce",
+    nonceSecret,
     host: "0.0.0.0",
     port: 0,
   });

@@ -10,7 +10,12 @@ import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import { readLimitedBody, selectRequestHeaders, validateTarget } from "./policy.js";
 import { verifyRequest } from "./protocol.js";
 
-const FETCH_PATH = "/v1/fetch";
+const PRODUCTION_FETCH_PATH = "/v1/fetch";
+const NONPRODUCTION_FETCH_PATH = "/v1/nonproduction/fetch";
+const ALLOWED_NONCE_PATHS = new Set([
+  "/internal/production/relay-nonce",
+  "/internal/nonproduction/relay-nonce",
+]);
 const AUTH_MARKER_HEADER = "x-cimd-relay-auth";
 const AUTH_MARKER_VALUE = "accepted";
 const PARSER_STAGE_HEADER = "x-cimd-relay-stage";
@@ -23,7 +28,7 @@ const PARSER_DIAGNOSTIC_SCAN_LIMIT = 64 * 1024;
 const REQUEST_BODY_LIMIT = 16 * 1024;
 const RESPONSE_BODY_LIMIT = 5 * 1024;
 const CLOCK_SKEW_MS = 30_000;
-const NONCE_LIMIT = 10_000;
+const NONCE_RESERVATION_TIMEOUT_MS = 1_500;
 const MAX_IN_FLIGHT = 64;
 
 const HOP_BY_HOP_HEADERS = new Set([
@@ -39,8 +44,26 @@ const HOP_BY_HOP_HEADERS = new Set([
 
 class RequestTooLargeError extends Error {}
 
+export type RelayRoutePath =
+  | typeof PRODUCTION_FETCH_PATH
+  | typeof NONPRODUCTION_FETCH_PATH;
+
+export interface RelayEnvironmentRoute {
+  path: RelayRoutePath;
+  hmacSecret: string;
+  nonceEndpoint: string;
+  nonceSecret: string;
+  nonceFetcher?: typeof fetch;
+}
+
 interface HandlerOptions {
-  secret: string;
+  routes?: RelayEnvironmentRoute[];
+  secret?: string;
+  path?: RelayRoutePath;
+  nonceEndpoint?: string;
+  nonceSecret?: string;
+  nonceFetcher?: typeof fetch;
+  nonceTimeoutMs?: number;
   fetchResource?: typeof fetchClientMetadataResource;
   timeoutMs?: number;
   now?: () => number;
@@ -215,18 +238,115 @@ function validSecret(secret: string): boolean {
     secret !== "replace-with-a-fresh-32-byte-base64url-secret";
 }
 
-export function createCimdServiceHandler(options: HandlerOptions) {
-  if (!validSecret(options.secret)) {
-    throw new Error("A fresh relay-specific secret of at least 32 random bytes is required");
+function validateNonceEndpoint(value: string): URL {
+  const url = new URL(value);
+  const localHttp =
+    url.protocol === "http:" &&
+    (url.hostname === "localhost" ||
+      url.hostname === "127.0.0.1" ||
+      url.hostname === "[::1]");
+  if (
+    (url.protocol !== "https:" && !localHttp) ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.search !== "" ||
+    url.hash !== "" ||
+    !ALLOWED_NONCE_PATHS.has(url.pathname)
+  ) {
+    throw new Error("A valid HTTPS (or loopback HTTP) D1 nonce endpoint URL is required");
+  }
+  return url;
+}
+
+function normalizeRoutes(options: HandlerOptions): Map<string, RelayEnvironmentRoute & { nonceUrl: URL }> {
+  const rawRoutes: RelayEnvironmentRoute[] = options.routes ?? (
+    options.secret !== undefined &&
+    options.nonceEndpoint !== undefined &&
+    options.nonceSecret !== undefined
+      ? [{
+          path: options.path ?? PRODUCTION_FETCH_PATH,
+          hmacSecret: options.secret,
+          nonceEndpoint: options.nonceEndpoint,
+          nonceSecret: options.nonceSecret,
+          ...(options.nonceFetcher ? { nonceFetcher: options.nonceFetcher } : {}),
+        }]
+      : []
+  );
+
+  if (rawRoutes.length === 0) {
+    throw new Error("At least one relay environment route with HMAC and D1 nonce-store configuration is required");
   }
 
+  const routeMap = new Map<string, RelayEnvironmentRoute & { nonceUrl: URL }>();
+  for (const route of rawRoutes) {
+    if (route.path !== PRODUCTION_FETCH_PATH && route.path !== NONPRODUCTION_FETCH_PATH) {
+      throw new Error("Unsupported relay route path");
+    }
+    if (!validSecret(route.hmacSecret)) {
+      throw new Error("A fresh relay-specific HMAC secret of at least 32 random bytes is required");
+    }
+    if (!validSecret(route.nonceSecret)) {
+      throw new Error("A fresh nonce-store secret of at least 32 random bytes is required");
+    }
+    const nonceUrl = validateNonceEndpoint(route.nonceEndpoint);
+    if (routeMap.has(route.path)) {
+      throw new Error(`Duplicate relay route path: ${route.path}`);
+    }
+    routeMap.set(route.path, { ...route, nonceUrl });
+  }
+  return routeMap;
+}
+
+async function reserveNonce(
+  route: RelayEnvironmentRoute & { nonceUrl: URL },
+  nonce: string,
+  expiresAt: number,
+  timeoutMs: number,
+  callerSignal: AbortSignal,
+): Promise<"reserved" | "duplicate"> {
+  const fetcher = route.nonceFetcher ?? fetch;
+  const signal = AbortSignal.any([
+    callerSignal,
+    AbortSignal.timeout(timeoutMs),
+  ]);
+  const response = await fetcher(route.nonceUrl, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${route.nonceSecret}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ nonce, expiresAt }),
+    redirect: "manual",
+    signal,
+  });
+
+  if (response.status === 409) {
+    return "duplicate";
+  }
+  if (response.status !== 201) {
+    throw new Error(`Nonce reservation failed with status ${response.status}`);
+  }
+  const payload: unknown = await response.json();
+  if (
+    payload === null ||
+    typeof payload !== "object" ||
+    !("reserved" in payload) ||
+    payload.reserved !== true
+  ) {
+    throw new Error("Invalid nonce reservation response");
+  }
+  return "reserved";
+}
+
+export function createCimdServiceHandler(options: HandlerOptions) {
+  const routes = normalizeRoutes(options);
   const fetchResource = options.fetchResource ?? fetchClientMetadataResource;
   const timeoutMs = options.timeoutMs ?? 4_500;
+  const nonceTimeoutMs = options.nonceTimeoutMs ?? NONCE_RESERVATION_TIMEOUT_MS;
   const now = options.now ?? Date.now;
   const logAccepted = options.logAccepted ?? ((event: RelayAcceptedEvent) => {
     console.info(JSON.stringify(event));
   });
-  const usedNonces = new Map<string, number>();
   let inFlight = 0;
 
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
@@ -242,7 +362,8 @@ export function createCimdServiceHandler(options: HandlerOptions) {
       send(response, 200, "ok");
       return;
     }
-    if (request.method !== "POST" || request.url !== FETCH_PATH) {
+    const route = request.url ? routes.get(request.url) : undefined;
+    if (request.method !== "POST" || !route) {
       send(response, 404, "Not found");
       return;
     }
@@ -295,12 +416,12 @@ export function createCimdServiceHandler(options: HandlerOptions) {
       Math.abs(currentTime - parsedTimestamp) > CLOCK_SKEW_MS ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(nonce) ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(correlationId) ||
-      !verifyRequest(options.secret, {
+      !verifyRequest(route.hmacSecret, {
         timestamp,
         nonce,
         correlationId,
         method: request.method,
-        path: FETCH_PATH,
+        path: route.path,
         body,
       }, signature)
     ) {
@@ -308,34 +429,11 @@ export function createCimdServiceHandler(options: HandlerOptions) {
       return;
     }
 
-    for (const [usedNonce, expiresAt] of usedNonces) {
-      if (expiresAt <= currentTime) usedNonces.delete(usedNonce);
-    }
-    if (usedNonces.has(nonce)) {
-      send(response, 401, "Unauthorized");
-      return;
-    }
-    if (usedNonces.size >= NONCE_LIMIT || inFlight >= MAX_IN_FLIGHT) {
+    if (inFlight >= MAX_IN_FLIGHT) {
       send(response, 429, "Relay capacity exceeded");
       return;
     }
-    usedNonces.set(nonce, Math.max(currentTime, parsedTimestamp + CLOCK_SKEW_MS));
     inFlight += 1;
-    response.setHeader(AUTH_MARKER_HEADER, AUTH_MARKER_VALUE);
-    logAccepted({
-      event: "cimd_relay_request_accepted",
-      timestamp: new Date(currentTime).toISOString(),
-      correlationId,
-    });
-
-    let target: ReturnType<typeof parsePayload>;
-    try {
-      target = parsePayload(body);
-    } catch {
-      send(response, 403, "Metadata resource is outside the approved URL policy");
-      inFlight -= 1;
-      return;
-    }
 
     const controller = new AbortController();
     const abortUpstream = () => controller.abort(new Error("Relay caller disconnected"));
@@ -344,43 +442,83 @@ export function createCimdServiceHandler(options: HandlerOptions) {
     response.once("close", () => {
       if (!response.writableEnded) abortUpstream();
     });
-    const timeout = setTimeout(
-      () => controller.abort(new Error("CIMD transport timed out")),
-      timeoutMs,
-    );
 
+    const expiresAt = Math.max(currentTime, parsedTimestamp + CLOCK_SKEW_MS);
     try {
-      const upstream = await fetchResource(target.url, {
-        method: target.method,
-        headers: target.headers,
-        redirect: "manual",
-        signal: controller.signal,
-      });
-      const bodyForbidden =
-        target.method === "HEAD" ||
-        upstream.status === 204 ||
-        upstream.status === 205 ||
-        upstream.status === 304;
-      const responseBody = bodyForbidden
-        ? Buffer.alloc(0)
-        : await readLimitedBody(upstream.body, RESPONSE_BODY_LIMIT);
+      let reservation: "reserved" | "duplicate";
+      try {
+        reservation = await reserveNonce(
+          route,
+          nonce,
+          expiresAt,
+          nonceTimeoutMs,
+          controller.signal,
+        );
+      } catch {
+        if (!response.headersSent) {
+          send(response, 503, "Replay protection unavailable");
+        }
+        return;
+      }
 
-      const responseHeaders = forwardableHeaders(upstream.headers);
-      responseHeaders[AUTH_MARKER_HEADER] = AUTH_MARKER_VALUE;
-      response.writeHead(upstream.status, upstream.statusText, responseHeaders);
-      response.end(responseBody);
-    } catch (error) {
-      if (response.headersSent) {
-        response.end();
-      } else if (controller.signal.aborted && !request.aborted) {
-        send(response, 504, "CIMD transport timed out or was cancelled");
-      } else if (error instanceof RangeError) {
-        send(response, 502, "Metadata response too large");
-      } else {
-        send(response, 502, "Metadata fetch failed");
+      if (reservation === "duplicate") {
+        send(response, 401, "Unauthorized");
+        return;
+      }
+
+      response.setHeader(AUTH_MARKER_HEADER, AUTH_MARKER_VALUE);
+      logAccepted({
+        event: "cimd_relay_request_accepted",
+        timestamp: new Date(currentTime).toISOString(),
+        correlationId,
+      });
+
+      let target: ReturnType<typeof parsePayload>;
+      try {
+        target = parsePayload(body);
+      } catch {
+        send(response, 403, "Metadata resource is outside the approved URL policy");
+        return;
+      }
+
+      const timeout = setTimeout(
+        () => controller.abort(new Error("CIMD transport timed out")),
+        timeoutMs,
+      );
+      try {
+        const upstream = await fetchResource(target.url, {
+          method: target.method,
+          headers: target.headers,
+          redirect: "manual",
+          signal: controller.signal,
+        });
+        const bodyForbidden =
+          target.method === "HEAD" ||
+          upstream.status === 204 ||
+          upstream.status === 205 ||
+          upstream.status === 304;
+        const responseBody = bodyForbidden
+          ? Buffer.alloc(0)
+          : await readLimitedBody(upstream.body, RESPONSE_BODY_LIMIT);
+
+        const responseHeaders = forwardableHeaders(upstream.headers);
+        responseHeaders[AUTH_MARKER_HEADER] = AUTH_MARKER_VALUE;
+        response.writeHead(upstream.status, upstream.statusText, responseHeaders);
+        response.end(responseBody);
+      } catch (error) {
+        if (response.headersSent) {
+          response.end();
+        } else if (controller.signal.aborted && !request.aborted) {
+          send(response, 504, "CIMD transport timed out or was cancelled");
+        } else if (error instanceof RangeError) {
+          send(response, 502, "Metadata response too large");
+        } else {
+          send(response, 502, "Metadata fetch failed");
+        }
+      } finally {
+        clearTimeout(timeout);
       }
     } finally {
-      clearTimeout(timeout);
       request.removeListener("aborted", abortUpstream);
       request.socket.removeListener("close", abortUpstream);
       inFlight -= 1;
@@ -464,10 +602,14 @@ export async function startCimdService(
 
 export function resolveRuntimeConfig(env: {
   CIMD_RELAY_HMAC_SECRET?: string;
+  CIMD_RELAY_NONCE_URL?: string;
+  CIMD_RELAY_NONCE_SECRET?: string;
+  CIMD_RELAY_HMAC_SECRET_NONPROD?: string;
+  CIMD_RELAY_NONCE_URL_NONPROD?: string;
+  CIMD_RELAY_NONCE_SECRET_NONPROD?: string;
   CIMD_RELAY_HOST?: string;
   PORT?: string;
-}): { secret: string; host: string; port: number } {
-  const secret = env.CIMD_RELAY_HMAC_SECRET ?? "";
+}): { routes: RelayEnvironmentRoute[]; host: string; port: number } {
   const host = env.CIMD_RELAY_HOST ?? "127.0.0.1";
   const rawPort = env.PORT ?? "8788";
   const port = Number(rawPort);
@@ -479,7 +621,46 @@ export function resolveRuntimeConfig(env: {
     throw new Error("CIMD_RELAY_HOST must be loopback or 0.0.0.0");
   }
 
-  return { secret, host, port };
+  const routes: RelayEnvironmentRoute[] = [];
+  const prodVars = [
+    env.CIMD_RELAY_HMAC_SECRET,
+    env.CIMD_RELAY_NONCE_URL,
+    env.CIMD_RELAY_NONCE_SECRET,
+  ];
+  if (prodVars.some((value) => value !== undefined && value !== "")) {
+    if (!prodVars.every((value) => value !== undefined && value !== "")) {
+      throw new Error("Production relay route requires CIMD_RELAY_HMAC_SECRET, CIMD_RELAY_NONCE_URL, and CIMD_RELAY_NONCE_SECRET");
+    }
+    routes.push({
+      path: PRODUCTION_FETCH_PATH,
+      hmacSecret: prodVars[0]!,
+      nonceEndpoint: prodVars[1]!,
+      nonceSecret: prodVars[2]!,
+    });
+  }
+
+  const nonprodVars = [
+    env.CIMD_RELAY_HMAC_SECRET_NONPROD,
+    env.CIMD_RELAY_NONCE_URL_NONPROD,
+    env.CIMD_RELAY_NONCE_SECRET_NONPROD,
+  ];
+  if (nonprodVars.some((value) => value !== undefined && value !== "")) {
+    if (!nonprodVars.every((value) => value !== undefined && value !== "")) {
+      throw new Error("Non-production relay route requires CIMD_RELAY_HMAC_SECRET_NONPROD, CIMD_RELAY_NONCE_URL_NONPROD, and CIMD_RELAY_NONCE_SECRET_NONPROD");
+    }
+    routes.push({
+      path: NONPRODUCTION_FETCH_PATH,
+      hmacSecret: nonprodVars[0]!,
+      nonceEndpoint: nonprodVars[1]!,
+      nonceSecret: nonprodVars[2]!,
+    });
+  }
+
+  if (routes.length === 0) {
+    throw new Error("At least one complete relay environment configuration is required");
+  }
+
+  return { routes, host, port };
 }
 
 async function main(): Promise<void> {

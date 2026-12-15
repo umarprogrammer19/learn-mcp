@@ -4,6 +4,7 @@ import type { ServerNotifier } from "@modelcontextprotocol/server";
 import { requireMcpAuth } from "@better-auth/mcp";
 import { handleSchemaMigration } from "./migrate";
 import { renderOAuthConsentPage, renderOAuthLoginPage } from "./oauth-pages";
+import { handleRelayNonceReservation, isRelayNoncePath } from "./relay-nonce";
 import { createServer } from "./server";
 
 // MCP server notifier proxy
@@ -84,8 +85,12 @@ export function createProtectedMcpHandler(
 
 export default {
   fetch: (request, env, ctx) => {
-    if (new URL(request.url).pathname === "/schema-migration") {
+    const pathname = new URL(request.url).pathname;
+    if (pathname === "/schema-migration") {
       return handleSchemaMigration(request, env);
+    }
+    if (isRelayNoncePath(pathname)) {
+      return handleRelayNonceReservation(request, env);
     }
 
     const auth = createAuth(env);

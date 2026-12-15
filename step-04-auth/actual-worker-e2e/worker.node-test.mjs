@@ -12,7 +12,8 @@ import { createCimdServiceHandler } from "../cimd-node-service/dist/server.js";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const WORKER_ORIGIN = "http://localhost:8790";
-const RELAY_ENDPOINT = "http://127.0.0.1:8788/v1/fetch";
+const RELAY_ENDPOINT = "http://127.0.0.1:8788/v1/nonproduction/fetch";
+const NONCE_ENDPOINT = `${WORKER_ORIGIN}/internal/nonproduction/relay-nonce`;
 const TOKEN_ENDPOINT = `${WORKER_ORIGIN}/api/auth/oauth2/token`;
 const RESOURCE = `${WORKER_ORIGIN}/mcp`;
 const CHATGPT_CLIENT_ID = "https://chatgpt.com/oauth/client.json";
@@ -21,6 +22,7 @@ const CLAUDE_CLIENT_ID = "https://claude.ai/oauth/mcp-oauth-client-metadata";
 const CLAUDE_REDIRECT_URI = "https://claude.ai/api/mcp/auth_callback";
 const ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const RELAY_SECRET = randomBytes(32).toString("base64url");
+const NONCE_SECRET = randomBytes(32).toString("base64url");
 const TEST_EMAIL = `worker-e2e-${randomUUID()}@example.test`;
 const TEST_PASSWORD = `e2e-${randomBytes(18).toString("base64url")}`;
 
@@ -76,7 +78,10 @@ function wrangler(args, label) {
 
 function startRelay() {
   relay = createServer(createCimdServiceHandler({
+    path: "/v1/nonproduction/fetch",
     secret: RELAY_SECRET,
+    nonceEndpoint: NONCE_ENDPOINT,
+    nonceSecret: NONCE_SECRET,
     fetchResource: async (url, init) => {
       relayRequests.push({ url: url.href, method: init.method });
       if (url.href === CHATGPT_CLIENT_ID || url.href === CLAUDE_CLIENT_ID) {
@@ -316,6 +321,7 @@ before(async () => {
     `BETTER_AUTH_SECRET=${randomBytes(32).toString("base64url")}`,
     `MIGRATION_SECRET=${randomBytes(32).toString("base64url")}`,
     `CIMD_RELAY_HMAC_SECRET=${RELAY_SECRET}`,
+    `RELAY_NONCE_STORE_SECRET=${NONCE_SECRET}`,
     "",
   ].join("\n"), { mode: 0o600 });
 
@@ -325,6 +331,13 @@ before(async () => {
     "--file", "migrations/initial.sql",
     "--config", "wrangler.dev.jsonc",
   ], "Disposable local D1 schema initialization");
+
+  wrangler([
+    "d1", "execute", "DB", "--local",
+    "--persist-to", persistenceDirectory,
+    "--file", "migrations/0002_relay_nonces.sql",
+    "--config", "wrangler.dev.jsonc",
+  ], "Disposable local D1 relay nonce table initialization");
 
   const generatedKeys = await generateKeyPair("RS256");
   clientPrivateKey = generatedKeys.privateKey;

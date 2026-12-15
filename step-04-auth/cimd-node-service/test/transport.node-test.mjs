@@ -8,13 +8,31 @@ import {
   createCimdService,
   createCimdServiceHandler,
   measureParserHeaderBlock,
+  resolveRuntimeConfig,
 } from "../dist/server.js";
 import { signRequest } from "../dist/protocol.js";
 import { selectRequestHeaders, validateTarget } from "../dist/policy.js";
 
 const secret = randomBytes(32).toString("base64url");
+const nonceSecret = randomBytes(32).toString("base64url");
+const nonceEndpoint = "https://worker.example.workers.dev/internal/production/relay-nonce";
 const chatGptMetadata = "https://chatgpt.com/oauth/client.json";
 const relayAuthHeader = "x-cimd-relay-auth";
+
+function createTestNonceFetcher(expectedSecret = nonceSecret) {
+  const seen = new Set();
+  return async (_url, init) => {
+    if (init.headers?.authorization !== `Bearer ${expectedSecret}`) {
+      return Response.json({ error: "Unauthorized" }, { status: 403 });
+    }
+    const { nonce } = JSON.parse(init.body);
+    if (seen.has(nonce)) {
+      return Response.json({ reserved: false }, { status: 409 });
+    }
+    seen.add(nonce);
+    return Response.json({ reserved: true }, { status: 201 });
+  };
+}
 
 let server;
 let endpoint;
@@ -38,6 +56,9 @@ function sendRawRequest(port, requestBytes) {
 async function withParserServer(logParserError, requestBytes, serviceOptions = {}) {
   const parserServer = createCimdService({
     secret,
+    nonceEndpoint,
+    nonceSecret,
+    nonceFetcher: createTestNonceFetcher(),
     logParserError,
     ...serviceOptions,
   });
@@ -61,7 +82,12 @@ test("relay startup logs only Node version and effective HTTP header limit", () 
   const startupLogs = [];
   console.info = (message) => startupLogs.push(message);
   try {
-    createCimdService({ secret });
+    createCimdService({
+      secret,
+      nonceEndpoint,
+      nonceSecret,
+      nonceFetcher: createTestNonceFetcher(),
+    });
   } finally {
     console.info = originalInfo;
   }
@@ -75,7 +101,12 @@ test("relay startup logs only Node version and effective HTTP header limit", () 
 });
 
 test("relay configures a 32 KiB header-size limit and one sentinel above its 32-header cap", () => {
-  const configuredServer = createCimdService({ secret });
+  const configuredServer = createCimdService({
+    secret,
+    nonceEndpoint,
+    nonceSecret,
+    nonceFetcher: createTestNonceFetcher(),
+  });
   assert.equal(configuredServer.maxHeadersCount, 33);
 });
 
@@ -174,6 +205,9 @@ before(async () => {
   };
   server = createServer(createCimdServiceHandler({
     secret,
+    nonceEndpoint,
+    nonceSecret,
+    nonceFetcher: createTestNonceFetcher(),
     fetchResource: (...args) => fetchResource(...args),
     logAccepted: (event) => acceptedEvents.push(event),
   }));
@@ -707,6 +741,9 @@ test("the relay propagates caller cancellation and enforces its own timeout", as
 
   const timeoutServer = createServer(createCimdServiceHandler({
     secret,
+    nonceEndpoint,
+    nonceSecret,
+    nonceFetcher: createTestNonceFetcher(),
     timeoutMs: 25,
     logAccepted: () => {},
     fetchResource: (_url, init) => new Promise((_resolve, reject) => {
@@ -744,7 +781,189 @@ test("the relay adapter rejects non-loopback relay endpoints and placeholder sec
     TypeError,
   );
   assert.throws(
-    () => createCimdServiceHandler({ secret: "replace-with-a-fresh-32-byte-base64url-secret" }),
-    /fresh relay-specific secret/,
+    () => createCimdServiceHandler({
+      secret: "replace-with-a-fresh-32-byte-base64url-secret",
+      nonceEndpoint,
+      nonceSecret,
+    }),
+    /fresh relay-specific HMAC secret/,
   );
+  assert.throws(
+    () => createCimdServiceHandler({ secret }),
+    /At least one relay environment route/,
+  );
+  assert.throws(
+    () => resolveRuntimeConfig({ CIMD_RELAY_HMAC_SECRET: secret }),
+    /Production relay route requires/,
+  );
+});
+
+test("relay rejects concurrent duplicate nonces and executes upstream fetch only once", async () => {
+  fetchResource = async (url, init) => {
+    calls.push({ url: url.href, init });
+    return new Response('{"client_name":"test"}', {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  const beforeCalls = calls.length;
+  const nonce = randomUUID();
+  const responses = await Promise.all(
+    Array.from({ length: 4 }, () => buildSignedRequest({ nonce })),
+  );
+  const statuses = responses.map((r) => r.status).sort();
+  assert.deepEqual(statuses, [200, 401, 401, 401]);
+  assert.equal(calls.length - beforeCalls, 1);
+});
+
+test("relay verifies HMAC before calling the D1 nonce endpoint", async () => {
+  let nonceCalls = 0;
+  let upstreamCalls = 0;
+  const gatedServer = createServer(createCimdServiceHandler({
+    secret,
+    nonceEndpoint,
+    nonceSecret,
+    nonceFetcher: async () => {
+      nonceCalls += 1;
+      return Response.json({ reserved: true }, { status: 201 });
+    },
+    fetchResource: async () => {
+      upstreamCalls += 1;
+      return new Response("{}", { status: 200 });
+    },
+    logAccepted: () => {},
+  }));
+  await new Promise((resolve) => gatedServer.listen(0, "127.0.0.1", resolve));
+  try {
+    const body = Buffer.from(JSON.stringify({ url: chatGptMetadata, method: "GET", headers: {} }));
+    const res = await fetch(`http://127.0.0.1:${gatedServer.address().port}/v1/fetch`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-cimd-timestamp": String(Date.now()),
+        "x-cimd-nonce": randomUUID(),
+        "x-cimd-correlation-id": randomUUID(),
+        "x-cimd-signature": "0".repeat(64),
+      },
+      body,
+    });
+    assert.equal(res.status, 401);
+    assert.equal(nonceCalls, 0);
+    assert.equal(upstreamCalls, 0);
+  } finally {
+    const closed = new Promise((resolve, reject) =>
+      gatedServer.close((error) => error ? reject(error) : resolve()),
+    );
+    gatedServer.closeAllConnections();
+    await closed;
+  }
+});
+
+test("relay fails closed with 503 and no in-memory fallback when D1 nonce store fails", async () => {
+  for (const mode of ["http-500", "network-error"]) {
+    let upstreamCalls = 0;
+    const failingServer = createServer(createCimdServiceHandler({
+      secret,
+      nonceEndpoint,
+      nonceSecret,
+      nonceFetcher: async () => {
+        if (mode === "network-error") throw new Error("D1 unreachable");
+        return Response.json({ error: "D1 down" }, { status: 500 });
+      },
+      fetchResource: async () => {
+        upstreamCalls += 1;
+        return new Response("{}", { status: 200 });
+      },
+      logAccepted: () => {},
+    }));
+    await new Promise((resolve) => failingServer.listen(0, "127.0.0.1", resolve));
+    try {
+      const workerEvents = [];
+      const transport = createCimdRelayTransport({
+        endpoint: `http://127.0.0.1:${failingServer.address().port}/v1/fetch`,
+        secret,
+        log: (event) => workerEvents.push(event),
+      });
+      const res = await transport(chatGptMetadata);
+      assert.equal(res.status, 503);
+      assert.equal(res.headers.get(relayAuthHeader), null);
+      assert.equal(workerEvents.at(-1).relayAuthAccepted, false);
+      assert.equal(upstreamCalls, 0);
+    } finally {
+      const closed = new Promise((resolve, reject) =>
+        failingServer.close((error) => error ? reject(error) : resolve()),
+      );
+      failingServer.closeAllConnections();
+      await closed;
+    }
+  }
+});
+
+test("relay strictly separates production and non-production HMAC and nonce-store routes", async () => {
+  const nonprodSecret = randomBytes(32).toString("base64url");
+  const nonprodNonceSecret = randomBytes(32).toString("base64url");
+  const nonprodNonceEndpoint = "https://worker-nonprod.example.workers.dev/internal/nonproduction/relay-nonce";
+  const seenRoutes = [];
+
+  const dualServer = createServer(createCimdServiceHandler({
+    routes: [
+      {
+        path: "/v1/fetch",
+        hmacSecret: secret,
+        nonceEndpoint,
+        nonceSecret,
+        nonceFetcher: async (url, init) => {
+          seenRoutes.push(url.pathname);
+          return createTestNonceFetcher(nonceSecret)(url, init);
+        },
+      },
+      {
+        path: "/v1/nonproduction/fetch",
+        hmacSecret: nonprodSecret,
+        nonceEndpoint: nonprodNonceEndpoint,
+        nonceSecret: nonprodNonceSecret,
+        nonceFetcher: async (url, init) => {
+          seenRoutes.push(url.pathname);
+          return createTestNonceFetcher(nonprodNonceSecret)(url, init);
+        },
+      },
+    ],
+    fetchResource: async () => Response.json({ client_name: "ok" }),
+    logAccepted: () => {},
+  }));
+  await new Promise((resolve) => dualServer.listen(0, "127.0.0.1", resolve));
+  try {
+    const port = dualServer.address().port;
+    const crossEnv = createCimdRelayTransport({
+      endpoint: `http://127.0.0.1:${port}/v1/fetch`,
+      secret: nonprodSecret,
+      log: () => {},
+    });
+    const rejected = await crossEnv(chatGptMetadata);
+    assert.equal(rejected.status, 401);
+    assert.deepEqual(seenRoutes, []);
+
+    const prodTransport = createCimdRelayTransport({
+      endpoint: `http://127.0.0.1:${port}/v1/fetch`,
+      secret,
+      log: () => {},
+    });
+    const nonprodTransport = createCimdRelayTransport({
+      endpoint: `http://127.0.0.1:${port}/v1/nonproduction/fetch`,
+      secret: nonprodSecret,
+      log: () => {},
+    });
+    assert.equal((await prodTransport(chatGptMetadata)).status, 200);
+    assert.equal((await nonprodTransport(chatGptMetadata)).status, 200);
+    assert.deepEqual(seenRoutes, [
+      "/internal/production/relay-nonce",
+      "/internal/nonproduction/relay-nonce",
+    ]);
+  } finally {
+    const closed = new Promise((resolve, reject) =>
+      dualServer.close((error) => error ? reject(error) : resolve()),
+    );
+    dualServer.closeAllConnections();
+    await closed;
+  }
 });

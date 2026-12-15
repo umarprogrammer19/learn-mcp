@@ -19,6 +19,7 @@
 	],
 	"vars": {
 		"ENVIRONMENT": "production",
-		"BETTER_AUTH_URL": "https://learn-mcp-step-04.uf-firstmcp.workers.dev"
+		"BETTER_AUTH_URL": "https://learn-mcp-step-04.uf-firstmcp.workers.dev",
+		"CIMD_RELAY_URL": "https://step-04-cimd-node-relay.onrender.com/v1/fetch"
 	}
 }
