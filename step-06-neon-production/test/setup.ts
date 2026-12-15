@@ -11,14 +11,14 @@ await (async () => {
   const now = new Date().toISOString();
   await env.DB
     .prepare('INSERT OR IGNORE INTO "organization" (id, name, slug, createdAt) VALUES (?, ?, ?, ?)')
-    .bind("step-05-regression-org", "Regression Org", "step-05-regression-org", now)
+    .bind("step-06-regression-org", "Regression Org", "step-06-regression-org", now)
     .run();
   await env.DB
     .prepare('INSERT OR IGNORE INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)')
-    .bind("step-05-regression-user", "Regression User", "step-05-regression-user@example.test", 1, now, now)
+    .bind("step-06-regression-user", "Regression User", "step-06-regression-user@example.test", 1, now, now)
     .run();
   await env.DB
     .prepare('INSERT OR IGNORE INTO "member" (id, organizationId, userId, role, createdAt) VALUES (?, ?, ?, ?, ?)')
-    .bind("step-05-regression-member", "step-05-regression-org", "step-05-regression-user", "admin", now)
+    .bind("step-06-regression-member", "step-06-regression-org", "step-06-regression-user", "admin", now)
     .run();
 })();

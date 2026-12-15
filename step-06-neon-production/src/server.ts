@@ -52,7 +52,7 @@ export function createServer(
   options?: CreateServerOptions,
 ): McpServer {
   const server = new McpServer(
-    { name: "learn-mcp-step-05", version: "0.1.0" },
+    { name: "learn-mcp-step-06", version: "0.1.0" },
     { capabilities: {} },
   );
 

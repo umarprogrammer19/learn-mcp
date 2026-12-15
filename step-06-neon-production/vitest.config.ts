@@ -1,16 +1,20 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
-// Runs tests inside the Workers runtime rather than plain Node.js, using the
-// same Wrangler config as the real Worker.
 export default defineConfig({
   plugins: [
     cloudflareTest({
-      wrangler: { configPath: "./wrangler.dev.jsonc" },
+      config: true,
       miniflare: {
+        d1Databases: {
+          DB_SCHEMA_TMP: "00000000-0000-4000-8000-000000000606",
+        },
         bindings: {
-          BETTER_AUTH_SECRET: "step-05-test-only-better-auth-secret-32-bytes",
-          MIGRATION_SECRET: "step-05-test-only-migration-secret-32-bytes",
+          ENVIRONMENT: "development",
+          BETTER_AUTH_URL: "http://localhost:8787",
+          CIMD_RELAY_URL: "http://127.0.0.1:8788/v1/nonproduction/fetch",
+          BETTER_AUTH_SECRET: "step-06-test-only-better-auth-secret-32-bytes",
+          MIGRATION_SECRET: "step-06-test-only-migration-secret-32-bytes",
         },
       },
     }),

@@ -6,5 +6,6 @@ declare namespace Cloudflare {
     CIMD_RELAY_HMAC_SECRET: string;
     RELAY_NONCE_STORE_SECRET: string;
     DATABASE_URL: string;
+    DB_SCHEMA_TMP: D1Database;
   }
 }

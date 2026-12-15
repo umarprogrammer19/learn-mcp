@@ -13,7 +13,7 @@ export async function signTestAccessToken(identity: TestIdentity): Promise<strin
       payload: {
         sub: identity.sub,
         orgId: identity.orgId,
-        azp: "step-05-test-client",
+        azp: "step-06-test-client",
         scope: "notes:read notes:write",
         aud: getMcpResource(env),
       },

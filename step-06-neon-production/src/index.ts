@@ -96,7 +96,7 @@ export default {
     const auth = createAuth(env);
     const url = new URL(request.url);
     if (url.pathname === "/login") {
-      return renderOAuthLoginPage(request, env.ENVIRONMENT === "development");
+      return renderOAuthLoginPage(request, (env.ENVIRONMENT as string) === "development");
     }
     if (url.pathname === "/consent") {
       return renderOAuthConsentPage(request, env, auth);

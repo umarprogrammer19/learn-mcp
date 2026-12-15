@@ -3,7 +3,7 @@ import type { CimdOptions } from "@better-auth/cimd";
 const ALLOWED_RELAY_PATHS = new Set([
   "/v1/fetch",
   "/v1/nonproduction/fetch",
-  "/v1/step-05/fetch",
+  "/v1/step-06/fetch",
 ]);
 const MAX_SECRET_LENGTH = 4096;
 const ALLOWED_HEADERS = new Set(["accept", "if-none-match", "if-modified-since"]);
@@ -53,7 +53,7 @@ function validateRelayEndpoint(value: string): URL {
     url.hash !== "" ||
     !ALLOWED_RELAY_PATHS.has(url.pathname)
   ) {
-    throw new TypeError("The CIMD relay endpoint must be HTTPS and end in /v1/fetch, /v1/nonproduction/fetch, or /v1/step-05/fetch");
+    throw new TypeError("The CIMD relay endpoint must be HTTPS and end in /v1/fetch, /v1/nonproduction/fetch, or /v1/step-06/fetch");
   }
   return url;
 }

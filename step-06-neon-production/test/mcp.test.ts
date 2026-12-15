@@ -9,8 +9,8 @@ import type { SqlQueryExecutor } from "../src/sales-queries";
 import { signTestAccessToken } from "./auth-helpers";
 
 async function getTestAccessToken(
-  sub = "step-05-regression-user",
-  orgId = "step-05-regression-org",
+  sub = "step-06-regression-user",
+  orgId = "step-06-regression-org",
 ): Promise<string> {
   return signTestAccessToken({ sub, orgId });
 }
@@ -53,7 +53,7 @@ async function connect(
   );
   const executor = queryExecutor ?? createStubExecutor(
     new Map([
-      ["step-05-regression-org", [{ month: "2026-01", order_count: 1, revenue: "315.00" }]],
+      ["step-06-regression-org", [{ month: "2026-01", order_count: 1, revenue: "315.00" }]],
     ]),
   );
   const testHandler = createMcpHandler(
@@ -152,23 +152,23 @@ describe("Step 05 MCP server (read-only Neon sales tools)", () => {
     const now = new Date().toISOString();
     await env.DB.prepare(
       'INSERT OR IGNORE INTO "organization" (id, name, slug, createdAt) VALUES (?, ?, ?, ?)',
-    ).bind("step-05-other-org", "Other Org", "step-05-other-org", now).run();
+    ).bind("step-06-other-org", "Other Org", "step-06-other-org", now).run();
     await env.DB.prepare(
       'INSERT OR IGNORE INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)',
-    ).bind("step-05-other-user", "Other User", "step-05-other@example.test", 1, now, now).run();
+    ).bind("step-06-other-user", "Other User", "step-06-other@example.test", 1, now, now).run();
     await env.DB.prepare(
       'INSERT OR IGNORE INTO "member" (id, organizationId, userId, role, createdAt) VALUES (?, ?, ?, ?, ?)',
-    ).bind("step-05-other-member", "step-05-other-org", "step-05-other-user", "member", now).run();
+    ).bind("step-06-other-member", "step-06-other-org", "step-06-other-user", "member", now).run();
 
     const executor = createStubExecutor(
       new Map([
-        ["step-05-regression-org", [{ month: "2026-01", revenue: "315.00" }]],
-        ["step-05-other-org", [{ month: "2026-02", revenue: "999.00" }]],
+        ["step-06-regression-org", [{ month: "2026-01", revenue: "315.00" }]],
+        ["step-06-other-org", [{ month: "2026-02", revenue: "999.00" }]],
       ]),
     );
 
-    const tokenA = await getTestAccessToken("step-05-regression-user", "step-05-regression-org");
-    const tokenB = await getTestAccessToken("step-05-other-user", "step-05-other-org");
+    const tokenA = await getTestAccessToken("step-06-regression-user", "step-06-regression-org");
+    const tokenB = await getTestAccessToken("step-06-other-user", "step-06-other-org");
 
     const connA = await connect(tokenA, executor);
     const connB = await connect(tokenB, executor);
@@ -177,14 +177,14 @@ describe("Step 05 MCP server (read-only Neon sales tools)", () => {
       // and uses only the verified token's organizationId.
       const resA = await connA.callTool("answer_business_question", {
         question: "monthly_revenue",
-        org_id: "step-05-other-org",
+        org_id: "step-06-other-org",
       });
       const resB = await connB.callTool("answer_business_question", {
         question: "monthly_revenue",
       });
 
       expect((resA.structuredContent as { orgId: string; rows: Array<{ revenue: string }> }).orgId).toBe(
-        "step-05-regression-org",
+        "step-06-regression-org",
       );
       expect((resA.structuredContent as { rows: Array<{ revenue: string }> }).rows[0]?.revenue).toBe("315.00");
       const resATextJson = JSON.parse((resA.content[0] as { text: string }).text) as {
@@ -197,12 +197,12 @@ describe("Step 05 MCP server (read-only Neon sales tools)", () => {
       expect(resATextJson.rows[0]?.revenue).toBe("315.00");
 
       expect((resB.structuredContent as { orgId: string; rows: Array<{ revenue: string }> }).orgId).toBe(
-        "step-05-other-org",
+        "step-06-other-org",
       );
       expect((resB.structuredContent as { rows: Array<{ revenue: string }> }).rows[0]?.revenue).toBe("999.00");
 
       const cmpA = await connA.callTool("compare_designs", { question: "customer_cities" });
-      expect((cmpA.structuredContent as { orgId: string }).orgId).toBe("step-05-regression-org");
+      expect((cmpA.structuredContent as { orgId: string }).orgId).toBe("step-06-regression-org");
     } finally {
       await connA.client.close();
       await connB.client.close();
@@ -258,7 +258,7 @@ describe("Step 05 MCP server (read-only Neon sales tools)", () => {
   });
 
   it("enforces admin-only role on list_company_members", async () => {
-    const tokenMember = await getTestAccessToken("step-05-other-user", "step-05-other-org");
+    const tokenMember = await getTestAccessToken("step-06-other-user", "step-06-other-org");
     const { client, callTool } = await connect(tokenMember);
     try {
       const res = await callTool("list_company_members", {});

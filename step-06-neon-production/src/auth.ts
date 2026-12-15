@@ -61,7 +61,7 @@ export function createAuth(env: Cloudflare.Env, options?: AuthConfigurationOptio
     trustedOrigins: [baseURL],
     emailAndPassword: {
       enabled: true,
-      disableSignUp: env.ENVIRONMENT !== "development",
+      disableSignUp: (env.ENVIRONMENT as string) !== "development",
     },
 // disabledPaths: ["/token"], // Not in type definition
     plugins: [

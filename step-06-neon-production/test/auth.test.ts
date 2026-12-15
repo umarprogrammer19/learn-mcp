@@ -33,12 +33,12 @@ function localMigrationEnv(secret?: string): Cloudflare.Env {
 
 describe("HTTP auth middleware", () => {
   it("returns 401 for a missing bearer token on /mcp", async () => {
-    const response = await exports.default.fetch(workerRequest("/mcp"));
+    const response = await exports.default!.fetch(workerRequest("/mcp"));
     expect(response.status).toBe(401);
   });
 
   it("returns 401 for an invalid bearer token on /mcp", async () => {
-    const response = await exports.default.fetch(
+    const response = await exports.default!.fetch(
       workerRequest("/mcp", "not.a.valid.jwt"),
     );
     expect(response.status).toBe(401);
@@ -69,7 +69,7 @@ describe("HTTP auth middleware", () => {
     expect(verified.payload).toMatchObject({
       sub: "valid-user",
       orgId: "valid-org",
-      azp: "step-05-test-client",
+      azp: "step-06-test-client",
       aud: getMcpResource(env),
     });
     const protectedHandler = createProtectedMcpHandler(
@@ -87,7 +87,7 @@ describe("HTTP auth middleware", () => {
     const payload = {
       sub: "negative-token-user",
       orgId: "negative-token-org",
-      azp: "step-05-test-client",
+      azp: "step-06-test-client",
       scope: "notes:read notes:write",
     };
     const expired = await auth.api.signJWT({
@@ -98,7 +98,7 @@ describe("HTTP auth middleware", () => {
     });
 
     for (const token of [expired.token, wrongAudience.token]) {
-      const response = await exports.default.fetch(workerRequest("/mcp", token));
+      const response = await exports.default!.fetch(workerRequest("/mcp", token));
       expect(response.status).toBe(401);
     }
 
@@ -185,14 +185,14 @@ describe("HTTP auth middleware", () => {
 
     expect(received).toEqual([
       {
-        clientId: "step-05-test-client",
+        clientId: "step-06-test-client",
         scopes: ["notes:read", "notes:write"],
         resource: getMcpResource(env),
         sub: "first-user",
         orgId: "first-org",
       },
       {
-        clientId: "step-05-test-client",
+        clientId: "step-06-test-client",
         scopes: ["notes:read", "notes:write"],
         resource: getMcpResource(env),
         sub: "second-user",
@@ -204,7 +204,7 @@ describe("HTTP auth middleware", () => {
 
 describe("OAuth discovery and registration", () => {
   it("publishes authorization and token endpoints for the configured issuer", async () => {
-    const response = await exports.default.fetch(
+    const response = await exports.default!.fetch(
       new Request(`${getAuthBaseURL(env)}/.well-known/oauth-authorization-server`),
     );
     const metadata = await response.json<{
@@ -385,7 +385,7 @@ describe("OAuth discovery and registration", () => {
   });
 
   it("publishes protected-resource metadata for the configured MCP origin", async () => {
-    const response = await exports.default.fetch(
+    const response = await exports.default!.fetch(
       new Request(`${getAuthBaseURL(env)}/.well-known/oauth-protected-resource/mcp`),
     );
     const metadata = await response.json<{
@@ -403,7 +403,7 @@ describe("OAuth discovery and registration", () => {
   });
 
   it("keeps dynamic OAuth client registration disabled", async () => {
-    const response = await exports.default.fetch(
+    const response = await exports.default!.fetch(
       new Request(`${getAuthBaseURL(env)}/api/auth/oauth2/register`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
