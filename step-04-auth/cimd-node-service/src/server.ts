@@ -12,6 +12,7 @@ import { verifyRequest } from "./protocol.js";
 
 const PRODUCTION_FETCH_PATH = "/v1/fetch";
 const NONPRODUCTION_FETCH_PATH = "/v1/nonproduction/fetch";
+const STEP_FETCH_PATH_PATTERN = /^\/v1\/step-(0[5-9]|1\d|2[0-2])\/fetch$/;
 const ALLOWED_NONCE_PATHS = new Set([
   "/internal/production/relay-nonce",
   "/internal/nonproduction/relay-nonce",
@@ -46,7 +47,16 @@ class RequestTooLargeError extends Error {}
 
 export type RelayRoutePath =
   | typeof PRODUCTION_FETCH_PATH
-  | typeof NONPRODUCTION_FETCH_PATH;
+  | typeof NONPRODUCTION_FETCH_PATH
+  | `/v1/step-${string}/fetch`;
+
+function isAllowedRelayRoutePath(path: string): path is RelayRoutePath {
+  return (
+    path === PRODUCTION_FETCH_PATH ||
+    path === NONPRODUCTION_FETCH_PATH ||
+    STEP_FETCH_PATH_PATTERN.test(path)
+  );
+}
 
 export interface RelayEnvironmentRoute {
   path: RelayRoutePath;
@@ -279,7 +289,7 @@ function normalizeRoutes(options: HandlerOptions): Map<string, RelayEnvironmentR
 
   const routeMap = new Map<string, RelayEnvironmentRoute & { nonceUrl: URL }>();
   for (const route of rawRoutes) {
-    if (route.path !== PRODUCTION_FETCH_PATH && route.path !== NONPRODUCTION_FETCH_PATH) {
+    if (!isAllowedRelayRoutePath(route.path)) {
       throw new Error("Unsupported relay route path");
     }
     if (!validSecret(route.hmacSecret)) {
@@ -600,16 +610,11 @@ export async function startCimdService(
   return server;
 }
 
-export function resolveRuntimeConfig(env: {
-  CIMD_RELAY_HMAC_SECRET?: string;
-  CIMD_RELAY_NONCE_URL?: string;
-  CIMD_RELAY_NONCE_SECRET?: string;
-  CIMD_RELAY_HMAC_SECRET_NONPROD?: string;
-  CIMD_RELAY_NONCE_URL_NONPROD?: string;
-  CIMD_RELAY_NONCE_SECRET_NONPROD?: string;
-  CIMD_RELAY_HOST?: string;
-  PORT?: string;
-}): { routes: RelayEnvironmentRoute[]; host: string; port: number } {
+export function resolveRuntimeConfig(env: Record<string, string | undefined>): {
+  routes: RelayEnvironmentRoute[];
+  host: string;
+  port: number;
+} {
   const host = env.CIMD_RELAY_HOST ?? "127.0.0.1";
   const rawPort = env.PORT ?? "8788";
   const port = Number(rawPort);
@@ -654,6 +659,28 @@ export function resolveRuntimeConfig(env: {
       nonceEndpoint: nonprodVars[1]!,
       nonceSecret: nonprodVars[2]!,
     });
+  }
+
+  for (let step = 5; step <= 22; step += 1) {
+    const nn = String(step).padStart(2, "0");
+    const stepVars = [
+      env[`CIMD_RELAY_HMAC_SECRET_STEP_${nn}`],
+      env[`CIMD_RELAY_NONCE_URL_STEP_${nn}`],
+      env[`CIMD_RELAY_NONCE_SECRET_STEP_${nn}`],
+    ];
+    if (stepVars.some((value) => value !== undefined && value !== "")) {
+      if (!stepVars.every((value) => value !== undefined && value !== "")) {
+        throw new Error(
+          `Step ${nn} relay route requires CIMD_RELAY_HMAC_SECRET_STEP_${nn}, CIMD_RELAY_NONCE_URL_STEP_${nn}, and CIMD_RELAY_NONCE_SECRET_STEP_${nn}`,
+        );
+      }
+      routes.push({
+        path: `/v1/step-${nn}/fetch`,
+        hmacSecret: stepVars[0]!,
+        nonceEndpoint: stepVars[1]!,
+        nonceSecret: stepVars[2]!,
+      });
+    }
   }
 
   if (routes.length === 0) {
