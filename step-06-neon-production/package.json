@@ -1,0 +1,38 @@
+{
+  "name": "learn-mcp-step-05",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --config wrangler.dev.jsonc",
+    "test": "vitest run",
+    "test:db": "node --env-file=.dev.vars --test test/sales-queries.node-test.mjs",
+    "typecheck": "tsc",
+    "typegen": "wrangler types --config wrangler.dev.jsonc",
+    "db:migrate": "node --env-file=.dev.vars scripts/migrate-db.mjs",
+    "db:seed": "node --env-file=.dev.vars scripts/seed-org.mjs",
+    "deploy": "wrangler deploy --config wrangler.jsonc"
+  },
+  "dependencies": {
+    "@better-auth/cimd": "^1.7.30",
+    "@better-auth/mcp": "^1.7.30",
+    "@better-auth/oauth-provider": "1.7.30",
+    "@modelcontextprotocol/server": "2.4.0",
+    "agents": "0.34.1",
+    "better-auth": "^1.7.30",
+    "pg": "^8.23.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.10.4",
+    "@modelcontextprotocol/client": "2.4.0",
+    "@types/node": "24.19.4",
+    "@types/pg": "^8.23.1",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2",
+    "wrangler": "4.171.1"
+  },
+  "allowScripts": {
+    "better-sqlite3@7.6.2": true
+  }
+}
