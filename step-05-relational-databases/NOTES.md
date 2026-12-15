@@ -1,14 +1,13 @@
-Live server: <PENDING — deploy learn-mcp-step-05 in Prompt 7>
+https://learn-mcp-step-05.uf-firstmcp.workers.dev/mcp
 
 # Step 05 notes: Relational Databases and Normal Forms with Neon
 
-## Initialization (copied from Step 04)
+## Initialization and deployment
 
-- Copied Step 04 Worker code into `step-05-relational-databases/` as `learn-mcp-step-05`, keeping Better Auth (`DB` D1) and the Worker-side CIMD client (`src/cimd-client.ts`, `src/relay-nonce.ts`, `src/oauth-pages.ts`).
-- Did **not** copy `step-04-auth/cimd-node-service/`; the Render Free CIMD relay remains a single shared service across steps.
-- Installed `pg` and `@types/pg`, added `DATABASE_URL` to `src/env.d.ts` and `.dev.vars.example`, implemented `src/db.ts` (`createNeonClient` with an attached `error` listener on every `Client`, plus `withNeonClient`), and added `scripts/migrate-db.mjs` (`npm run db:migrate`) for numbered SQL migrations in `db/migrations/`.
-- Verified locally (`2026-12-15`): `npm run typecheck` passed and `npm test` passed **108/108** across 5 test files (including `test/db.test.ts`).
-- **Future integration requirement:** Before deploying `learn-mcp-step-05` for Claude/ChatGPT OAuth testing, add dedicated Step 05 routing + HMAC/nonce-store credentials on the shared Render Free relay (`step-04-cimd-node-relay`) so Step 05's Worker, D1 (`learn-mcp-step-05-auth`), nonce endpoint, and secrets stay independent from Step 04.
+- Copied Step 04 Worker code into `step-05-relational-databases/` as `learn-mcp-step-05`, keeping Better Auth (`learn-mcp-step-05-auth` D1) and the Worker-side CIMD client (`src/cimd-client.ts`, `src/relay-nonce.ts`, `src/oauth-pages.ts`).
+- Shared the existing Render Free CIMD relay (`step-04-cimd-node-relay`) via dedicated step-scoped route `/v1/step-05/fetch` with isolated Step 05 HMAC and nonce-store secrets.
+- Installed `pg` and `@types/pg`, added `src/db.ts`, `scripts/migrate-db.mjs` (`npm run db:migrate`), and `scripts/seed-org.mjs` (`npm run db:seed`), and applied migrations `001`–`004` + Axora organization seeding on the Neon `step-05` branch.
+- Added three read-only, tenant-scoped MCP tools in `src/server.ts` backed by fixed parameterized SQL in `src/sales-queries.ts`: `describe_schema`, `answer_business_question`, and `compare_designs`.
 
 ## Normalization walkthrough (1NF -> 2NF -> 3NF)
 
@@ -71,6 +70,6 @@ erDiagram
 
 ## Reflection
 
-- What I learned: <PENDING>
-- What was hard and how I got past it: <PENDING>
-- What I will learn next on my own: <PENDING>
+- What I learned: Normalizing flat sales data step by step into 1NF, 2NF, and 3NF with `(org_id, ...)` composite keys removes update, insert, and delete anomalies while keeping multi-tenant boundaries enforced in Postgres.
+- What was hard and how I got past it: Splitting Step 05's CIMD route safely on the shared relay and figuring out why MCP clients only saw summary text took careful debugging, which I fixed by adding step-scoped relay routing and returning full formatted JSON in `content[0].text`.
+- What I will learn next on my own: How Hyperdrive connection pooling and Postgres row-level security work together in Step 06 so tenant isolation holds even deeper in the database layer.
