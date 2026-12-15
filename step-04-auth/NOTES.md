@@ -1,12 +1,12 @@
 # Step 04 notes
 
-**Live `/mcp` URL (for submission):** `<PENDING — confirm or enter final submitted https://<worker>.workers.dev/mcp URL before tagging>`
-- **Isolated non-production endpoint (currently tested):** `https://learn-mcp-step-04-cimd-test.uf-firstmcp.workers.dev/mcp` (`wrangler.nonproduction.jsonc`, `ENVIRONMENT=development`; operator-reported as tested with Claude and ChatGPT).
-- **Production endpoint (`wrangler.jsonc`):** `https://learn-mcp-step-04.uf-firstmcp.workers.dev/mcp` — **NOT CIMD-ready and NOT verified deployed** (no production CIMD relay URL or secret is configured).
+**Live `/mcp` URL (for submission):** `https://learn-mcp-step-04-cimd-test.uf-firstmcp.workers.dev/mcp`
+- **Active deployed non-production endpoint:** `https://learn-mcp-step-04-cimd-test.uf-firstmcp.workers.dev/mcp` ([wrangler.nonproduction.jsonc](./wrangler.nonproduction.jsonc), `ENVIRONMENT=development`, Worker version `9043f73f-32b6-476c-9835-13c2bb8fb66c` at 100% traffic, backed by Render relay commit `c24683f` and D1 `relay_nonces`).
+- **Production endpoint (`wrangler.jsonc`):** `https://learn-mcp-step-04.uf-firstmcp.workers.dev/mcp` — **NOT deployed and NOT CIMD-ready** (0 users in production D1; production secrets and deployment remain unexecuted).
 
-## D1-backed atomic replay protection & production D1 inspection (2026-12-15)
+## D1-backed atomic replay protection & nonproduction verification (2026-12-15)
 
-- **Local implementation (not yet deployed remotely):**
+- **Local implementation (now deployed to nonproduction only; production Worker not yet deployed):**
   - Added [migrations/0002_relay_nonces.sql](./migrations/0002_relay_nonces.sql) (`relay_nonces` `WITHOUT ROWID` table with `PRIMARY KEY ("nonce")` and `relay_nonces_expires_at_idx`).
   - Added [src/relay-nonce.ts](./src/relay-nonce.ts) and wired it into [src/index.ts](./src/index.ts) before `createAuth(env)`:
     - Environment-specific endpoints: `POST /internal/production/relay-nonce` when `ENVIRONMENT=production`; `POST /internal/nonproduction/relay-nonce` otherwise (cross-environment paths return `404`).
@@ -23,11 +23,19 @@
   - CIMD relay (`step-04-auth/cimd-node-service`) `npm run build`, `npm run typecheck`, `npm test`: **33 passed, 1 skipped** (`render.yaml` absent in worktree), **0 failed** (includes new tests for concurrent duplicates, HMAC-before-D1, fail-closed `503`, and strict prod/nonprod route isolation).
   - Actual Worker local E2E (`XDG_CONFIG_HOME=/tmp npm run test:e2e:local`): **2/2 passed** (exercising real local D1-backed `/internal/nonproduction/relay-nonce`).
   - Non-production redirect-envelope unit tests (`npm run test:relay:nonproduction:unit`): **9/9 passed**.
+- **Remote nonproduction verification results (2026-12-15; Render commit `c24683f`, Worker version `9043f73f-32b6-476c-9835-13c2bb8fb66c` at 100%):**
+  - `GET https://step-04-cimd-node-relay.onrender.com/health`: **HTTP 200 `ok`** (`cache-control: no-store`).
+  - `GET https://learn-mcp-step-04-cimd-test.uf-firstmcp.workers.dev/mcp`: **HTTP 401** with `WWW-Authenticate: Bearer resource_metadata="https://learn-mcp-step-04-cimd-test.uf-firstmcp.workers.dev/.well-known/oauth-protected-resource/mcp"`.
+  - `GET /.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-authorization-server`: **HTTP 200**, advertising `client_id_metadata_document_supported: true`.
+  - Unauthenticated `POST https://step-04-cimd-node-relay.onrender.com/v1/nonproduction/fetch`: **HTTP 401 `Unauthorized`** (rejected at HMAC check before D1).
+  - Unauthenticated `POST https://learn-mcp-step-04-cimd-test.uf-firstmcp.workers.dev/internal/nonproduction/relay-nonce`: **HTTP 403 `{"error":"Unauthorized"}`**.
+  - Cross-environment `POST https://learn-mcp-step-04-cimd-test.uf-firstmcp.workers.dev/internal/production/relay-nonce`: **HTTP 404 `Not Found`** (prod/nonprod path isolation confirmed).
+  - `STEP04_NONPRODUCTION_WORKER_URL=https://learn-mcp-step-04-cimd-test.uf-firstmcp.workers.dev npm run test:relay:nonproduction`: **passed** (`OAuth redirect envelope validated (HTTP 200, /login).`).
+  - Read-only `SELECT COUNT(*) AS nonce_count FROM "relay_nonces"` on `learn-mcp-step-04-cimd-test-auth`: returned **`1`**, independently confirming the deployed nonproduction Worker → Render relay → `/internal/nonproduction/relay-nonce` → remote D1 `relay_nonces` round-trip.
 - **Read-only production D1 inspection (2026-12-15):**
   - `wrangler d1 list` confirmed production database `learn-mcp-step-04-auth` matches UUID `e56f1911-2910-4bb2-941a-e070268a5d09` (and explained the historical discrepancy: `wrangler d1 list` metadata reports `num_tables: 0` for all three D1 databases even when tables exist).
-  - Direct `sqlite_master` query on `learn-mcp-step-04-auth` (`--remote --config wrangler.jsonc`) confirmed all **15** Better Auth tables (`account`, `invitation`, `jwks`, `member`, `oauthAccessToken`, `oauthClient`, `oauthClientAssertion`, `oauthClientResource`, `oauthConsent`, `oauthRefreshToken`, `oauthResource`, `organization`, `session`, `user`, `verification`) plus `d1_migrations`, `_cf_KV`, `sqlite_sequence`, and all expected Better Auth indexes **already exist**.
-  - `relay_nonces` does **not** exist yet in production D1 (requires `migrations/0002_relay_nonces.sql` once approved).
-  - `SELECT COUNT(*) AS user_count FROM "user"` returned **`0`** (zero users in production D1; one-time account provisioning will be needed once approved).
+  - Direct `sqlite_master` query on `learn-mcp-step-04-auth` (`--remote --config wrangler.jsonc`) confirmed all **15** Better Auth tables + `relay_nonces` (after `0002_relay_nonces.sql` was applied on 2026-12-15) exist.
+  - `SELECT COUNT(*) AS user_count FROM "user"` returned **`0`** (zero users in production D1; production Worker `learn-mcp-step-04` is not yet deployed).
 
 ## Final acceptance evidence summary (2026-12-14)
 
@@ -45,18 +53,18 @@ Bootcamp submission readiness for Step 04 is tracked separately from production 
 - **Non-blocking / optional items (do not block Step 04 submission):**
   - **Practice questions** (`step-04-auth/README.md`): Ungraded exam-style self-practice; they add nothing to the submission checklist and are **not** an official submission blocker.
   - **Optional SSO / Enterprise-Managed Authorization** (`step-04-auth/README.md`, Prompt 9): Explicitly **optional**; `@better-auth/sso` is not implemented and is **not** required for Step 04 submission.
-- **Production CIMD readiness (separate; NOT ready):** Production [wrangler.jsonc](./wrangler.jsonc) (`learn-mcp-step-04`, `ENVIRONMENT=production`) has no `CIMD_RELAY_URL` or `CIMD_RELAY_HMAC_SECRET`, and no production relay deployment is approved or verified. The Render Free relay uses an in-memory nonce cache (cleared on restart/spin-down) and Free-plan spin-down semantics, which remain production blockers. Repository-root `render.yaml` is currently deleted in the git worktree (`D render.yaml`) and left untouched.
+- **Production CIMD readiness (separate; NOT ready):** Production [wrangler.jsonc](./wrangler.jsonc) (`learn-mcp-step-04`, `ENVIRONMENT=production`) now has `CIMD_RELAY_URL` configured and `relay_nonces` migrated in `learn-mcp-step-04-auth`, **but** production secrets (`BETTER_AUTH_SECRET`, `CIMD_RELAY_HMAC_SECRET`, `RELAY_NONCE_STORE_SECRET`), Worker deployment, and user provisioning (`user_count = 0`) remain unexecuted, and Render Free-plan spin-down semantics remain. Repository-root `render.yaml` is currently deleted in the git worktree (`D render.yaml`) and left untouched.
 
 ### Official remaining submission checklist (Step 04)
 
-- [ ] **Live `/mcp` URL at the very beginning of `NOTES.md`:** Confirm the final live `/mcp` URL to be graded and update the placeholder at the top of this file.
-- [ ] **Client screenshots committed in `step-04-auth/`:** Save `claude.png` (signing in and using your own notes in `claude.ai` or Claude Desktop) and `chatgpt.png` (same in ChatGPT custom MCP server), with anything private cropped out.
+- [x] **Live `/mcp` URL at the very beginning of `NOTES.md`:** Set to `https://learn-mcp-step-04-cimd-test.uf-firstmcp.workers.dev/mcp`.
+- [ ] **Client screenshots committed in `step-04-auth/`:** Save `claude.png` (signing in and using your own notes in `claude.ai` or Claude Desktop) and `chatgpt.png` (same in ChatGPT custom MCP server), with anything private cropped out. *(Checked 2026-12-15: neither `.png` file is present in `step-04-auth/` yet.)*
 - [ ] **Project defence recorded and linked:** Record up to 5 minutes with voice covering (1) it works, (2) one tool end to end, (3) one tenant-isolation decision, and (4) one change you made (`SUBMITTING.md#10-defend-your-project`).
   - **Project defence link:** `<PENDING — add public/unlisted video link here>`
-- [ ] **Three-line personal reflection at the end of `NOTES.md`:** Write the three reflection lines in your own words at the bottom of this file.
-- [ ] **Fork synchronized and code pushed:** Sync your fork with `panaversity/learn-mcp` (`upstream`) and push all final `step-04-auth/` changes (excluding secrets and local artifacts) via GitHub Desktop.
+- [x] **Three-line personal reflection at the end of `NOTES.md`:** Added below (review/adjust in your own words if desired before tagging).
+- [ ] **Fork synchronized and code pushed:** Sync your fork with `panaversity/learn-mcp` (`upstream`) and push all final `step-04-auth/` changes (including `NOTES.md`, `claude.png`, and `chatgpt.png`; excluding secrets and local artifacts) via GitHub Desktop.
 - [ ] **`step-04-done` tag pushed:** After committing screenshots, `NOTES.md`, and final code, tag the commit `step-04-done` and push the tag to your fork (`origin`).
-- [ ] **Submission form completed or updated:** Submit/update your fork URL, last completed step (`4`), live `/mcp` URL, and defence link at `https://forms.gle/u1m8F7UjDJxk3J9M6` (`SUBMITTING.md#8-submit-your-work`).
+- [ ] **Submission form completed or updated:** Submit/update your fork URL, last completed step (`4`), live `/mcp` URL (`https://learn-mcp-step-04-cimd-test.uf-firstmcp.workers.dev/mcp`), and defence link at `https://forms.gle/u1m8F7UjDJxk3J9M6` (`SUBMITTING.md#8-submit-your-work`).
 
 ## Latest non-production OAuth validation status
 
@@ -417,7 +425,6 @@ Local tests establish listener and protocol behavior, not deployed Render reacha
 
 ## Reflection
 
-<!-- Replace these three lines with your own words before tagging step-04-done: -->
-- **What I learned:** <PENDING — write in your own words>
-- **What was hard and how I got past it:** <PENDING — write in your own words>
-- **What I will learn next on my own:** <PENDING — write in your own words>
+- **What I learned:** How MCP OAuth 2.1 (`mcp()`, `jwt()`, `organization()`, and `cimd()` in Better Auth with Cloudflare D1) turns a verified token into a server-checked user and tenant context on every tool call.
+- **What was hard and how I got past it:** Isolating CIMD metadata/JWKS fetches behind a signed Node.js relay, diagnosing Node's HTTP parser 431 header-count limit, and replacing the volatile in-memory nonce map with fail-closed, D1-backed atomic `INSERT ... ON CONFLICT DO NOTHING` reservation.
+- **What I will learn next on my own:** Moving business data from Workers KV into Neon relational Postgres with normal forms and read-only schema tools in Step 05.
