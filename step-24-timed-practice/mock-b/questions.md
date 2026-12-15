@@ -1,6 +1,6 @@
 # Connector Mock Exam B, in the CCDV-F 1.1 style
 
-> ⏱️ **70 questions, 120 minutes.** Sit this only when [step 24](../README.md) tells you to, in one sitting, with every AI app closed and your code shut. Write your answers on paper or in your own `work/mock-b/my-answers.md` (one line each, such as `12. B`). Don't open [`answers.md`](answers.md) until you have answered all 70.
+> ⏱️ **70 questions, 120 minutes.** Sit this only when [step 24](../README.md) tells you to, in one sitting: in the practice-questions skill's timed mode, or on paper with every AI app closed and your code shut. Never paste a question into a chat. Write your answers on paper or in your own `work/mock-b/my-answers.md` (one line each, such as `12. B`). Don't open [`answers.md`](answers.md) until you have answered all 70.
 
 This mock uses the eight domains of the CCDV-F 1.1 exam guide in the same numbers as the book's [PCDV-F Connector sample exam](https://agentfactory.panaversity.org/appendices/exams/developer-foundations/connector-sample-exam/), which covers chapters 12 to 20: 2 on domain 1, 16 on domain 2, 9 on domain 3, 10 on domain 4, 2 on domain 5, 5 on domain 6, 13 on domain 7 and 13 on domain 8, in mixed order. Each question has four options and one right answer. The questions were written for this bootcamp. They are not the exam's own, and none is taken from the book's sample exam, from Mock A or from the practice questions in the steps.
 
@@ -100,7 +100,7 @@ This mock uses the eight domains of the CCDV-F 1.1 exam guide in the same number
 - **A.** Compare traces before and after, find the span that grew, then check it
 - **B.** Add an index on orders(org_id), since large companies scan the most rows
 - **C.** Turn on Hyperdrive query caching, so repeated list calls skip Neon
-- **D.** Raise the Worker's CPU limit in wrangler.jsonc to give slow calls room
+- **D.** Raise the Worker's CPU limit in cloudflare.config.ts to give slow calls room
 
 **15.** `search_customers` returns every matching customer's full profile, with order history, so a one-word query such as "khan" sends back 300 KB and the model's answers become slow and vague. How should the tool change? *Choose one.*
 
@@ -253,7 +253,7 @@ This mock uses the eight domains of the CCDV-F 1.1 exam guide in the same number
 
 - **A.** Use a different cookie name per environment, so browsers keep them apart
 - **B.** Shorten session lifetimes and rotate cookies in production, so copies expire sooner
-- **C.** Give each environment its own secret, set per Worker with Wrangler
+- **C.** Give each environment its own secret, set per Worker with `cf`
 - **D.** Bind each session to the tester's IP, so copied cookies fail
 
 **37.** A sales rep clicks "Approve discount" in a widget. The tool behind it gives discounts up to 30%, but only managers may approve over 10%. Whose rights should the server check? *Choose one.*
