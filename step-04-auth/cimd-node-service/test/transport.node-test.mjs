@@ -967,3 +967,96 @@ test("relay strictly separates production and non-production HMAC and nonce-stor
     await closed;
   }
 });
+
+test("relay isolates step-scoped routes, enforces per-step HMAC and nonce endpoints, and rejects unknown steps", async () => {
+  const step05Secret = randomBytes(32).toString("base64url");
+  const step05NonceSecret = randomBytes(32).toString("base64url");
+  const step05NonceEndpoint = "https://learn-mcp-step-05.uf-firstmcp.workers.dev/internal/production/relay-nonce";
+  const seenRoutes = [];
+
+  const stepServer = createServer(createCimdServiceHandler({
+    routes: [
+      {
+        path: "/v1/fetch",
+        hmacSecret: secret,
+        nonceEndpoint,
+        nonceSecret,
+        nonceFetcher: async (url, init) => {
+          seenRoutes.push(`step-04:${url.pathname}`);
+          return createTestNonceFetcher(nonceSecret)(url, init);
+        },
+      },
+      {
+        path: "/v1/step-05/fetch",
+        hmacSecret: step05Secret,
+        nonceEndpoint: step05NonceEndpoint,
+        nonceSecret: step05NonceSecret,
+        nonceFetcher: async (url, init) => {
+          seenRoutes.push(`step-05:${url.pathname}`);
+          return createTestNonceFetcher(step05NonceSecret)(url, init);
+        },
+      },
+    ],
+    fetchResource: async () => Response.json({ client_name: "ok" }),
+    logAccepted: () => {},
+  }));
+  await new Promise((resolve) => stepServer.listen(0, "127.0.0.1", resolve));
+
+  try {
+    const port = stepServer.address().port;
+    const sendSignedStepRequest = (path, signingSecret) => {
+      const body = Buffer.from(JSON.stringify({
+        url: chatGptMetadata,
+        method: "GET",
+        headers: {},
+      }));
+      const timestamp = String(Date.now());
+      const nonce = randomUUID();
+      const correlationId = randomUUID();
+      const signature = signRequest(signingSecret, {
+        timestamp,
+        nonce,
+        correlationId,
+        method: "POST",
+        path,
+        body,
+      });
+      return fetch(`http://127.0.0.1:${port}${path}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-cimd-timestamp": timestamp,
+          "x-cimd-nonce": nonce,
+          "x-cimd-signature": signature,
+          "x-cimd-correlation-id": correlationId,
+        },
+        body,
+        redirect: "manual",
+      });
+    };
+
+    // Cross-step HMAC must fail closed with 401 before touching any nonce store.
+    assert.equal((await sendSignedStepRequest("/v1/step-05/fetch", secret)).status, 401);
+    assert.equal((await sendSignedStepRequest("/v1/fetch", step05Secret)).status, 401);
+    assert.deepEqual(seenRoutes, []);
+
+    // Unconfigured and out-of-range step routes must return 404.
+    assert.equal((await sendSignedStepRequest("/v1/step-06/fetch", step05Secret)).status, 404);
+    assert.equal((await sendSignedStepRequest("/v1/step-99/fetch", step05Secret)).status, 404);
+    assert.deepEqual(seenRoutes, []);
+
+    // Valid Step 05 and Step 04 requests each use only their own isolated nonce store.
+    assert.equal((await sendSignedStepRequest("/v1/step-05/fetch", step05Secret)).status, 200);
+    assert.equal((await sendSignedStepRequest("/v1/fetch", secret)).status, 200);
+    assert.deepEqual(seenRoutes, [
+      "step-05:/internal/production/relay-nonce",
+      "step-04:/internal/production/relay-nonce",
+    ]);
+  } finally {
+    const closed = new Promise((resolve, reject) =>
+      stepServer.close((error) => error ? reject(error) : resolve()),
+    );
+    stepServer.closeAllConnections();
+    await closed;
+  }
+});
