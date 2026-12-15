@@ -158,3 +158,46 @@ test("public listener serves only a minimal health response", async () => {
     await closed;
   }
 });
+
+test("resolveRuntimeConfig configures independent step-scoped routes and rejects partial step env vars", () => {
+  const step04Secret = randomBytes(32).toString("base64url");
+  const step04NonceSecret = randomBytes(32).toString("base64url");
+  const step04NonceEndpoint = "https://learn-mcp-step-04.uf-firstmcp.workers.dev/internal/production/relay-nonce";
+  const step05Secret = randomBytes(32).toString("base64url");
+  const step05NonceSecret = randomBytes(32).toString("base64url");
+  const step05NonceEndpoint = "https://learn-mcp-step-05.uf-firstmcp.workers.dev/internal/production/relay-nonce";
+
+  const combined = resolveRuntimeConfig({
+    CIMD_RELAY_HMAC_SECRET: step04Secret,
+    CIMD_RELAY_NONCE_URL: step04NonceEndpoint,
+    CIMD_RELAY_NONCE_SECRET: step04NonceSecret,
+    CIMD_RELAY_HMAC_SECRET_STEP_05: step05Secret,
+    CIMD_RELAY_NONCE_URL_STEP_05: step05NonceEndpoint,
+    CIMD_RELAY_NONCE_SECRET_STEP_05: step05NonceSecret,
+  });
+
+  assert.deepEqual(combined.routes, [
+    {
+      path: "/v1/fetch",
+      hmacSecret: step04Secret,
+      nonceEndpoint: step04NonceEndpoint,
+      nonceSecret: step04NonceSecret,
+    },
+    {
+      path: "/v1/step-05/fetch",
+      hmacSecret: step05Secret,
+      nonceEndpoint: step05NonceEndpoint,
+      nonceSecret: step05NonceSecret,
+    },
+  ]);
+
+  assert.throws(
+    () => resolveRuntimeConfig({
+      CIMD_RELAY_HMAC_SECRET: step04Secret,
+      CIMD_RELAY_NONCE_URL: step04NonceEndpoint,
+      CIMD_RELAY_NONCE_SECRET: step04NonceSecret,
+      CIMD_RELAY_HMAC_SECRET_STEP_05: step05Secret,
+    }),
+    /Step 05 relay route requires CIMD_RELAY_HMAC_SECRET_STEP_05, CIMD_RELAY_NONCE_URL_STEP_05, and CIMD_RELAY_NONCE_SECRET_STEP_05/,
+  );
+});
