@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "target": "esnext",
+    "lib": ["esnext"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    // Runtime and binding types come from `wrangler types`; "node" covers the
+    // Node.js APIs that libraries use.
+    "types": ["./worker-configuration.d.ts", "node"],
+    "strict": true,
+    // TypeScript only checks types here. Wrangler (esbuild) builds the code.
+    "noEmit": true,
+    // esbuild compiles one file at a time, so reject code that needs more than that.
+    "isolatedModules": true,
+    // Check our own code, not the insides of library declaration files.
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true
+  },
+  "include": ["src", "test", "vitest.config.ts"]
+}
