@@ -1,0 +1,18 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "learn-mcp-step-05",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-15",
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "learn-mcp-step-05-auth",
+			"database_id": "a3485858-1108-447d-9540-937a8c67bd1a"
+		}
+	],
+	"vars": {
+		"ENVIRONMENT": "production",
+		"BETTER_AUTH_URL": "https://learn-mcp-step-05.uf-firstmcp.workers.dev",
+		"CIMD_RELAY_URL": "https://step-04-cimd-node-relay.onrender.com/v1/step-05/fetch"
+	}
+}
