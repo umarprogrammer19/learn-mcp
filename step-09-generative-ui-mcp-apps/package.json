@@ -1,0 +1,52 @@
+{
+  "name": "learn-mcp-step-09",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --env-file-if-exists=.dev.vars ./node_modules/.bin/cf dev",
+    "build:widgets": "node scripts/build-widgets.mjs",
+    "build": "npm run build:widgets && vite build",
+    "test": "vitest run",
+    "test:db": "node --env-file=.dev.vars --test test/sales-queries.node-test.mjs",
+    "typecheck": "cf workers types && tsc && tsc -p widgets/tsconfig.json",
+    "typegen": "cf workers types",
+    "db:migrate": "node --env-file=.dev.vars scripts/migrate-db.mjs",
+    "db:migrate:all": "node --env-file=.dev.vars scripts/migrate-all.mjs",
+    "db:seed": "node --env-file=.dev.vars scripts/seed-org.mjs",
+    "embed": "node --env-file-if-exists=.dev.vars scripts/embed-policies.mjs",
+    "eval:retrieval": "node --env-file-if-exists=.dev.vars scripts/eval-retrieval.mjs",
+    "deploy": "cf deploy"
+  },
+  "dependencies": {
+    "@better-auth/cimd": "^1.7.30",
+    "@better-auth/mcp": "^1.7.30",
+    "@better-auth/oauth-provider": "1.7.30",
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/server": "2.4.0",
+    "agents": "0.34.1",
+    "better-auth": "^1.7.30",
+    "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.3",
+    "@cloudflare/vitest-plugin": "^1.11.3",
+    "@modelcontextprotocol/client": "2.4.0",
+    "@types/node": "24.19.4",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "cf": "^1.1.0",
+    "typescript": "7.0.2",
+    "vite": "^8.4.4",
+    "vite-plugin-singlefile": "^2.3.4",
+    "vitest": "5.1.2"
+  },
+  "allowScripts": {
+    "better-sqlite3@7.6.2": true
+  }
+}
