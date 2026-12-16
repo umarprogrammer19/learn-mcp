@@ -6,6 +6,9 @@ export default defineConfig({
     cloudflareTest({
       config: true,
       miniflare: {
+        hyperdrives: {
+          HYPERDRIVE: "postgres://step06:test@127.0.0.1:5432/neondb",
+        },
         d1Databases: {
           DB_SCHEMA_TMP: "00000000-0000-4000-8000-000000000606",
         },
