@@ -7,12 +7,23 @@ import {
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
+import {
+  createSlidingWindowRateLimiter,
+  hashPasswordScrypt,
+  parseKdfHashRequest,
+  parseKdfVerifyRequest,
+  verifyPasswordScrypt,
+} from "./kdf.js";
 import { readLimitedBody, selectRequestHeaders, validateTarget } from "./policy.js";
 import { verifyRequest } from "./protocol.js";
 
 const PRODUCTION_FETCH_PATH = "/v1/fetch";
 const NONPRODUCTION_FETCH_PATH = "/v1/nonproduction/fetch";
 const STEP_FETCH_PATH_PATTERN = /^\/v1\/step-(0[5-9]|1\d|2[0-2])\/fetch$/;
+const STEP_KDF_PATH_PATTERN = /^\/v1\/step-(0[5-9]|1\d|2[0-2])\/kdf\/(hash|verify)$/;
+const KDF_REQUEST_BODY_LIMIT = 4 * 1024;
+const KDF_RATE_LIMIT_MAX_REQUESTS = 60;
+const KDF_RATE_LIMIT_WINDOW_MS = 60_000;
 const ALLOWED_NONCE_PATHS = new Set([
   "/internal/production/relay-nonce",
   "/internal/nonproduction/relay-nonce",
@@ -48,18 +59,24 @@ class RequestTooLargeError extends Error {}
 export type RelayRoutePath =
   | typeof PRODUCTION_FETCH_PATH
   | typeof NONPRODUCTION_FETCH_PATH
-  | `/v1/step-${string}/fetch`;
+  | `/v1/step-${string}/fetch`
+  | `/v1/step-${string}/kdf/hash`
+  | `/v1/step-${string}/kdf/verify`;
 
 function isAllowedRelayRoutePath(path: string): path is RelayRoutePath {
   return (
     path === PRODUCTION_FETCH_PATH ||
     path === NONPRODUCTION_FETCH_PATH ||
-    STEP_FETCH_PATH_PATTERN.test(path)
+    STEP_FETCH_PATH_PATTERN.test(path) ||
+    STEP_KDF_PATH_PATTERN.test(path)
   );
 }
 
+export type RelayRouteKind = "cimd-fetch" | "kdf-hash" | "kdf-verify";
+
 export interface RelayEnvironmentRoute {
   path: RelayRoutePath;
+  kind?: RelayRouteKind;
   hmacSecret: string;
   nonceEndpoint: string;
   nonceSecret: string;
@@ -76,6 +93,8 @@ interface HandlerOptions {
   nonceTimeoutMs?: number;
   fetchResource?: typeof fetchClientMetadataResource;
   timeoutMs?: number;
+  kdfRateLimitMax?: number;
+  kdfRateLimitWindowMs?: number;
   now?: () => number;
   logAccepted?: (event: RelayAcceptedEvent) => void;
   logParserError?: (event: RelayParserErrorEvent) => void;
@@ -354,6 +373,10 @@ export function createCimdServiceHandler(options: HandlerOptions) {
   const timeoutMs = options.timeoutMs ?? 4_500;
   const nonceTimeoutMs = options.nonceTimeoutMs ?? NONCE_RESERVATION_TIMEOUT_MS;
   const now = options.now ?? Date.now;
+  const kdfRateLimiter = createSlidingWindowRateLimiter({
+    maxRequests: options.kdfRateLimitMax ?? KDF_RATE_LIMIT_MAX_REQUESTS,
+    windowMs: options.kdfRateLimitWindowMs ?? KDF_RATE_LIMIT_WINDOW_MS,
+  });
   const logAccepted = options.logAccepted ?? ((event: RelayAcceptedEvent) => {
     console.info(JSON.stringify(event));
   });
@@ -482,6 +505,44 @@ export function createCimdServiceHandler(options: HandlerOptions) {
         timestamp: new Date(currentTime).toISOString(),
         correlationId,
       });
+
+      const routeKind = route.kind ?? "cimd-fetch";
+      if (routeKind === "kdf-hash" || routeKind === "kdf-verify") {
+        if (!kdfRateLimiter.allow(currentTime)) {
+          send(response, 429, "Too many requests");
+          return;
+        }
+        if (body.byteLength > KDF_REQUEST_BODY_LIMIT) {
+          send(response, 413, "Request too large");
+          return;
+        }
+        try {
+          let payloadText: string;
+          if (routeKind === "kdf-hash") {
+            const parsed = parseKdfHashRequest(body);
+            const hash = await hashPasswordScrypt(parsed.password);
+            payloadText = JSON.stringify({ hash });
+          } else {
+            const parsed = parseKdfVerifyRequest(body);
+            const valid = await verifyPasswordScrypt(parsed.password, parsed.hash);
+            payloadText = JSON.stringify({ valid });
+          }
+          response.writeHead(200, {
+            "cache-control": "no-store",
+            "content-length": String(Buffer.byteLength(payloadText)),
+            "content-type": "application/json; charset=utf-8",
+            [AUTH_MARKER_HEADER]: AUTH_MARKER_VALUE,
+          });
+          response.end(payloadText);
+        } catch (error) {
+          if (error instanceof SyntaxError || error instanceof TypeError) {
+            send(response, 400, "Invalid request");
+          } else {
+            send(response, 500, "KDF error");
+          }
+        }
+        return;
+      }
 
       let target: ReturnType<typeof parsePayload>;
       try {
@@ -680,6 +741,33 @@ export function resolveRuntimeConfig(env: Record<string, string | undefined>): {
         nonceEndpoint: stepVars[1]!,
         nonceSecret: stepVars[2]!,
       });
+    }
+
+    const kdfSecret = env[`PASSWORD_KDF_HMAC_SECRET_STEP_${nn}`];
+    if (kdfSecret !== undefined && kdfSecret !== "") {
+      const nonceUrl = env[`CIMD_RELAY_NONCE_URL_STEP_${nn}`];
+      const nonceSecret = env[`CIMD_RELAY_NONCE_SECRET_STEP_${nn}`];
+      if (!nonceUrl || !nonceSecret) {
+        throw new Error(
+          `Step ${nn} KDF routes require PASSWORD_KDF_HMAC_SECRET_STEP_${nn}, CIMD_RELAY_NONCE_URL_STEP_${nn}, and CIMD_RELAY_NONCE_SECRET_STEP_${nn}`,
+        );
+      }
+      routes.push(
+        {
+          path: `/v1/step-${nn}/kdf/hash`,
+          kind: "kdf-hash",
+          hmacSecret: kdfSecret,
+          nonceEndpoint: nonceUrl,
+          nonceSecret,
+        },
+        {
+          path: `/v1/step-${nn}/kdf/verify`,
+          kind: "kdf-verify",
+          hmacSecret: kdfSecret,
+          nonceEndpoint: nonceUrl,
+          nonceSecret,
+        },
+      );
     }
   }
 

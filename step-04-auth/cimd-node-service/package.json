@@ -8,7 +8,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test test/transport.node-test.mjs test/node-transport-internals.node-test.mjs test/deployment.node-test.mjs",
+    "test": "npm run build && node --test test/transport.node-test.mjs test/node-transport-internals.node-test.mjs test/deployment.node-test.mjs test/kdf.node-test.mjs",
     "test:live": "npm run build && node --test test/live.node-test.mjs",
     "start": "node dist/server.js",
     "start:local": "node --env-file=.env dist/server.js"
