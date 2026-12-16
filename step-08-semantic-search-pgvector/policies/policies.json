@@ -1,0 +1,44 @@
+{
+  "shared": {
+    "orgId": "6734d548-1ba1-4abd-9ee6-4875f2e925db",
+    "companyName": "Axora",
+    "documents": [
+      {
+        "documentId": "discounts.md",
+        "title": "Axora Discount Policy",
+        "content": "1. New customers may receive a maximum 10% introductory discount on their first order.\n2. Bulk wholesale orders of 20 or more units qualify for a 12% volume discount.\n3. Any discount above 10% for a new account requires written manager approval."
+      },
+      {
+        "documentId": "returns.md",
+        "title": "Axora Returns Policy",
+        "content": "1. Unopened stockroom items may be returned within 30 days with the original invoice.\n2. Opened items are non-refundable unless defective or damaged on delivery.\n3. Defective cold-storage units qualify for free replacement within 14 days."
+      },
+      {
+        "documentId": "credit-terms.md",
+        "title": "Axora Credit Terms",
+        "content": "1. Standard wholesale accounts are billed on Net 15 payment terms.\n2. Overdue invoices past 30 days pause new credit shipments until settled."
+      }
+    ]
+  },
+  "enterprise": {
+    "orgId": "b35d58ac-254f-488c-934d-a37b9eb2a7dd",
+    "companyName": "Stockroom Enterprise",
+    "documents": [
+      {
+        "documentId": "discounts.md",
+        "title": "Stockroom Enterprise Discount Policy",
+        "content": "1. New enterprise retail accounts qualify for up to a 20% introductory discount on initial rollout orders.\n2. Annual contract renewals above 50,000 EUR receive a 15% loyalty rebate.\n3. Any promotional markdown exceeding 20% requires VP Finance sign-off."
+      },
+      {
+        "documentId": "returns.md",
+        "title": "Stockroom Enterprise Returns Policy",
+        "content": "1. Unopened hardware may be returned within 45 days with no restocking fee.\n2. Opened POS terminals or telemetry hubs incur a 15% inspection fee unless defective.\n3. Cold-chain equipment failures are replaced same-day under enterprise warranty."
+      },
+      {
+        "documentId": "credit-terms.md",
+        "title": "Stockroom Enterprise Credit Terms",
+        "content": "1. Approved enterprise accounts receive Net 45 invoice payment terms.\n2. Credit limits above 100,000 EUR require quarterly financial review."
+      }
+    ]
+  }
+}

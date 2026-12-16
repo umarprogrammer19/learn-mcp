@@ -1,0 +1,77 @@
+{
+  "threshold": 0.55,
+  "questions": [
+    {
+      "id": "axora-1",
+      "company": "shared",
+      "query": "What introductory discount can I give a new customer?",
+      "expected": { "documentId": "discounts.md", "lineNo": 1 }
+    },
+    {
+      "id": "axora-2",
+      "company": "shared",
+      "query": "Is there a bulk volume discount for 20 units?",
+      "expected": { "documentId": "discounts.md", "lineNo": 2 }
+    },
+    {
+      "id": "axora-3",
+      "company": "shared",
+      "query": "What is our returns rule for opened items?",
+      "expected": { "documentId": "returns.md", "lineNo": 2 }
+    },
+    {
+      "id": "axora-4",
+      "company": "shared",
+      "query": "How long do unopened stockroom returns have?",
+      "expected": { "documentId": "returns.md", "lineNo": 1 }
+    },
+    {
+      "id": "axora-5",
+      "company": "shared",
+      "query": "What are standard invoice payment terms?",
+      "expected": { "documentId": "credit-terms.md", "lineNo": 1 }
+    },
+    {
+      "id": "axora-6-abstain",
+      "company": "shared",
+      "query": "What is the office guest WiFi password?",
+      "expected": "abstain"
+    },
+    {
+      "id": "ent-1",
+      "company": "enterprise",
+      "query": "What introductory discount can I offer a new enterprise account?",
+      "expected": { "documentId": "discounts.md", "lineNo": 1 }
+    },
+    {
+      "id": "ent-2",
+      "company": "enterprise",
+      "query": "Who approves a promotional markdown above 20%?",
+      "expected": { "documentId": "discounts.md", "lineNo": 3 }
+    },
+    {
+      "id": "ent-3",
+      "company": "enterprise",
+      "query": "Is there a fee for opened POS terminals or telemetry hubs?",
+      "expected": { "documentId": "returns.md", "lineNo": 2 }
+    },
+    {
+      "id": "ent-4",
+      "company": "enterprise",
+      "query": "How fast are defective cold-chain units replaced?",
+      "expected": { "documentId": "returns.md", "lineNo": 3 }
+    },
+    {
+      "id": "ent-5",
+      "company": "enterprise",
+      "query": "What Net payment terms do enterprise accounts get?",
+      "expected": { "documentId": "credit-terms.md", "lineNo": 1 }
+    },
+    {
+      "id": "ent-6-abstain",
+      "company": "enterprise",
+      "query": "Where should employees park bicycles outside headquarters?",
+      "expected": "abstain"
+    }
+  ]
+}
