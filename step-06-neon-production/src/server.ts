@@ -2,13 +2,20 @@ import { McpServer } from "@modelcontextprotocol/server";
 import type { ServerNotifier, ServerContext } from "@modelcontextprotocol/server";
 import { env } from "cloudflare:workers";
 import { z } from "zod";
-import { createNeonQueryExecutor } from "./db";
+import { forTenant, withNeonExecutor } from "./db";
 import {
   BusinessQuestionSchema,
   CompareQuestionSchema,
+  CreateOrderInputSchema,
+  GetSalesSummaryInputSchema,
+  ListOrdersInputSchema,
+  SalesInputError,
   runBusinessQuestion,
   runCompareDesigns,
+  runCreateOrder,
   runDescribeSchema,
+  runGetSalesSummary,
+  runListOrders,
   type SqlQueryExecutor,
 } from "./sales-queries";
 import {
@@ -56,7 +63,18 @@ export function createServer(
     { capabilities: {} },
   );
 
-  const getExecutor = () => options?.queryExecutor ?? createNeonQueryExecutor(env);
+  const runSchema = () =>
+    options?.queryExecutor
+      ? runDescribeSchema(options.queryExecutor)
+      : withNeonExecutor(env, runDescribeSchema);
+
+  const runForOrg = <T>(
+    orgId: string,
+    fn: (execute: SqlQueryExecutor) => Promise<T>,
+  ): Promise<T> =>
+    options?.queryExecutor
+      ? fn(options.queryExecutor)
+      : forTenant(env, orgId, fn);
 
   async function requireTenantContext(
     extra: ServerContext | undefined,
@@ -89,7 +107,7 @@ export function createServer(
       }
 
       try {
-        const schema = await runDescribeSchema(getExecutor());
+        const schema = await runSchema();
         return jsonToolResult(schema);
       } catch {
         return safeDatabaseError();
@@ -122,10 +140,8 @@ export function createServer(
       }
 
       try {
-        const result = await runBusinessQuestion(
-          getExecutor(),
-          tenant.organizationId,
-          question,
+        const result = await runForOrg(tenant.organizationId, (execute) =>
+          runBusinessQuestion(execute, tenant.organizationId, question),
         );
         return jsonToolResult(result);
       } catch {
@@ -159,13 +175,152 @@ export function createServer(
       }
 
       try {
-        const comparison = await runCompareDesigns(
-          getExecutor(),
-          tenant.organizationId,
-          question,
+        const comparison = await runForOrg(tenant.organizationId, (execute) =>
+          runCompareDesigns(execute, tenant.organizationId, question),
         );
         return jsonToolResult(comparison);
       } catch {
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "list_orders",
+    {
+      title: "List orders",
+      description:
+        "List orders for the signed-in user's organization with optional date-range, customer, and product filters and cursor pagination.",
+      inputSchema: ListOrdersInputSchema,
+      outputSchema: z.object({
+        orgId: z.string(),
+        orders: z.array(z.record(z.string(), z.unknown())),
+        pageSize: z.number().int(),
+        hasMore: z.boolean(),
+        nextCursor: z.string().nullable(),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+
+      try {
+        const page = await runForOrg(tenant.organizationId, (execute) =>
+          runListOrders(execute, tenant.organizationId, input),
+        );
+        return jsonToolResult(page);
+      } catch (error) {
+        if (error instanceof SalesInputError) {
+          return errorResult(error.message);
+        }
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "get_sales_summary",
+    {
+      title: "Get sales summary",
+      description:
+        "Summarize organization sales totals grouped by month, product, or customer, with optional date-range filtering.",
+      inputSchema: GetSalesSummaryInputSchema,
+      outputSchema: z.object({
+        orgId: z.string(),
+        groupBy: z.enum(["month", "product", "customer"]),
+        dateFrom: z.string().nullable(),
+        dateTo: z.string().nullable(),
+        totals: z.object({
+          orderCount: z.number().int(),
+          unitsSold: z.number().int(),
+          totalRevenue: z.string(),
+        }),
+        groupCount: z.number().int(),
+        groups: z.array(z.record(z.string(), z.unknown())),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+
+      try {
+        const summary = await runForOrg(tenant.organizationId, (execute) =>
+          runGetSalesSummary(execute, tenant.organizationId, input),
+        );
+        return jsonToolResult(summary);
+      } catch (error) {
+        if (error instanceof SalesInputError) {
+          return errorResult(error.message);
+        }
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "create_order",
+    {
+      title: "Create order",
+      description:
+        "Create a new order and its line items in a single database transaction for the signed-in user's organization, snapshotting current product prices into order_items.unit_price.",
+      inputSchema: CreateOrderInputSchema,
+      outputSchema: z.object({
+        orgId: z.string(),
+        orderId: z.string(),
+        customerId: z.string(),
+        orderDate: z.string(),
+        lineCount: z.number().int(),
+        totalUnits: z.number().int(),
+        totalAmount: z.string(),
+        items: z.array(
+          z.object({
+            lineNo: z.number().int(),
+            productId: z.string(),
+            productName: z.string(),
+            quantity: z.number().int(),
+            unitPrice: z.string(),
+            lineTotal: z.string(),
+          }),
+        ),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+
+      try {
+        const created = await runForOrg(tenant.organizationId, (execute) =>
+          runCreateOrder(execute, tenant.organizationId, input),
+        );
+        return jsonToolResult(created);
+      } catch (error) {
+        if (error instanceof SalesInputError) {
+          return errorResult(error.message);
+        }
         return safeDatabaseError();
       }
     },
