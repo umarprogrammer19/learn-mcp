@@ -105,11 +105,14 @@ describe("Step 05 MCP server (read-only Neon sales tools)", () => {
       expect(names).toEqual([
         "answer_business_question",
         "compare_designs",
+        "create_order",
         "describe_schema",
+        "get_sales_summary",
         "list_company_members",
+        "list_orders",
       ]);
       for (const tool of tools) {
-        expect(tool.annotations?.readOnlyHint).toBe(true);
+        expect(tool.annotations?.readOnlyHint).toBe(tool.name !== "create_order");
         expect(tool.annotations?.destructiveHint).toBe(false);
       }
     } finally {
@@ -267,5 +270,287 @@ describe("Step 05 MCP server (read-only Neon sales tools)", () => {
     } finally {
       await client.close();
     }
+  });
+
+  it("list_orders supports filters, keyset cursor pagination, and tenant isolation", async () => {
+    const seenQueries: Array<{ sql: string; params: unknown[] }> = [];
+    const page1Rows = [
+      { order_id: "ORD-003", order_date: "2026-03-01", customer_id: "c1", customer_name: "Ayesha", customer_city: "Lahore", line_count: 1, total_units: 2, total_amount: "200.00" },
+      { order_id: "ORD-002", order_date: "2026-02-15", customer_id: "c1", customer_name: "Ayesha", customer_city: "Lahore", line_count: 1, total_units: 1, total_amount: "100.00" },
+      { order_id: "ORD-001", order_date: "2026-01-10", customer_id: "c2", customer_name: "Bilal", customer_city: "Karachi", line_count: 1, total_units: 1, total_amount: "50.00" },
+    ];
+    const page2Rows = [page1Rows[2]];
+
+    const executor: SqlQueryExecutor = async (sql, params = []) => {
+      seenQueries.push({ sql, params });
+      return seenQueries.length === 1 ? page1Rows : page2Rows;
+    };
+
+    const { client, callTool } = await connect(undefined, executor);
+    try {
+      const p1 = await callTool("list_orders", {
+        dateFrom: "2026-01-01",
+        dateTo: "2026-12-31",
+        customer: "Ayesha",
+        product: "Scanner",
+        limit: 2,
+        org_id: "step-06-other-org",
+      });
+      expect(p1.isError).not.toBe(true);
+      const s1 = p1.structuredContent as {
+        orgId: string;
+        pageSize: number;
+        hasMore: boolean;
+        nextCursor: string | null;
+        orders: Array<{ order_id: string }>;
+      };
+      expect(s1.orgId).toBe("step-06-regression-org");
+      expect(s1.pageSize).toBe(2);
+      expect(s1.hasMore).toBe(true);
+      expect(typeof s1.nextCursor).toBe("string");
+      expect(s1.orders.map((o) => o.order_id)).toEqual(["ORD-003", "ORD-002"]);
+      expect(JSON.parse((p1.content[0] as { text: string }).text)).toEqual(s1);
+      expect(seenQueries[0].params[0]).toBe("step-06-regression-org");
+
+      const p2 = await callTool("list_orders", { limit: 2, cursor: s1.nextCursor });
+      expect(p2.isError).not.toBe(true);
+      const s2 = p2.structuredContent as {
+        pageSize: number;
+        hasMore: boolean;
+        nextCursor: string | null;
+        orders: Array<{ order_id: string }>;
+      };
+      expect(s2.pageSize).toBe(1);
+      expect(s2.hasMore).toBe(false);
+      expect(s2.nextCursor).toBeNull();
+      expect(s2.orders.map((o) => o.order_id)).toEqual(["ORD-001"]);
+      expect(seenQueries[1].sql).toContain("o.order_date <");
+      expect(seenQueries[1].params).toContain("2026-02-15");
+      expect(seenQueries[1].params).toContain("ORD-002");
+
+      const badRange = await callTool("list_orders", { dateFrom: "2026-05-01", dateTo: "2026-01-01" });
+      expect(badRange.isError).toBe(true);
+      expect((badRange.content[0] as { text: string }).text).toContain("dateFrom must be on or before dateTo");
+
+      const badCursor = await callTool("list_orders", { cursor: "not-valid-cursor" });
+      expect(badCursor.isError).toBe(true);
+      expect((badCursor.content[0] as { text: string }).text).toContain("Invalid pagination cursor");
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("get_sales_summary aggregates by month, product, or customer and enforces tenant isolation", async () => {
+    const seenParams: unknown[][] = [];
+    const executor: SqlQueryExecutor = async (sql, params = []) => {
+      seenParams.push(params);
+      if (sql.includes("COUNT(DISTINCT o.order_id)::int AS order_count") && !sql.includes("GROUP BY")) {
+        return [{ order_count: 19, units_sold: 159, total_revenue: "6135.00" }];
+      }
+      if (sql.includes("AS period")) {
+        return [{ period: "2026-01", order_count: 2, units_sold: 10, revenue: "315.00" }];
+      }
+      if (sql.includes("p.name AS product_name")) {
+        return [{ product_id: "p1", product_name: "Steel Shelf", category_name: "Storage", order_count: 5, units_sold: 20, revenue: "2000.00" }];
+      }
+      return [{ customer_id: "c1", customer_name: "Ayesha", city: "Lahore", order_count: 4, units_sold: 15, revenue: "1500.00" }];
+    };
+
+    const { client, callTool } = await connect(undefined, executor);
+    try {
+      for (const groupBy of ["month", "product", "customer"] as const) {
+        const res = await callTool("get_sales_summary", {
+          groupBy,
+          dateFrom: "2026-01-01",
+          dateTo: "2026-12-31",
+          limit: 5,
+        });
+        expect(res.isError).not.toBe(true);
+        const structured = res.structuredContent as {
+          orgId: string;
+          groupBy: string;
+          totals: { orderCount: number; unitsSold: number; totalRevenue: string };
+          groupCount: number;
+          groups: unknown[];
+        };
+        expect(structured.orgId).toBe("step-06-regression-org");
+        expect(structured.groupBy).toBe(groupBy);
+        expect(structured.totals).toEqual({
+          orderCount: 19,
+          unitsSold: 159,
+          totalRevenue: "6135.00",
+        });
+        expect(structured.groupCount).toBe(1);
+        expect(JSON.parse((res.content[0] as { text: string }).text)).toEqual(structured);
+      }
+      for (const params of seenParams) {
+        expect(params[0]).toBe("step-06-regression-org");
+      }
+
+      const invalidGroup = await callTool("get_sales_summary", { groupBy: "invalid" });
+      expect(invalidGroup.isError).toBe(true);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("create_order snapshots catalog prices, validates strictly, and keeps customer/product lookup tenant-scoped", async () => {
+    const insertedSql: Array<{ sql: string; params: unknown[] }> = [];
+    const executor: SqlQueryExecutor = async (sql, params = []) => {
+      insertedSql.push({ sql, params });
+      if (sql.includes("FROM public.customers")) {
+        return params[0] === "step-06-regression-org" && params[1] === "cust-1"
+          ? [{ customer_id: "cust-1", name: "Ayesha" }]
+          : [];
+      }
+      if (sql.includes("FROM public.products")) {
+        if (params[0] !== "step-06-regression-org") return [];
+        const requested = new Set(params[1] as string[]);
+        const catalog = [
+          { product_id: "prod-1", name: "Steel Shelf", catalog_price: "120.50" },
+          { product_id: "prod-2", name: "Scanner", catalog_price: "45.00" },
+        ];
+        return catalog.filter((p) => requested.has(p.product_id));
+      }
+      return [];
+    };
+
+    const { client, callTool } = await connect(undefined, executor);
+    try {
+      const created = await callTool("create_order", {
+        customerId: "cust-1",
+        orderDate: "2026-04-01",
+        items: [
+          { productId: "prod-1", quantity: 2 },
+          { productId: "prod-2", quantity: 3 },
+        ],
+      });
+      expect(created.isError).not.toBe(true);
+      const s = created.structuredContent as {
+        orgId: string;
+        customerId: string;
+        orderDate: string;
+        lineCount: number;
+        totalUnits: number;
+        totalAmount: string;
+        items: Array<{ productId: string; unitPrice: string; lineTotal: string }>;
+      };
+      expect(s.orgId).toBe("step-06-regression-org");
+      expect(s.customerId).toBe("cust-1");
+      expect(s.orderDate).toBe("2026-04-01");
+      expect(s.lineCount).toBe(2);
+      expect(s.totalUnits).toBe(5);
+      expect(s.totalAmount).toBe("376.00");
+      expect(s.items[0].unitPrice).toBe("120.50");
+      expect(s.items[1].unitPrice).toBe("45.00");
+      expect(JSON.parse((created.content[0] as { text: string }).text)).toEqual(s);
+
+      // Strict Zod rejection of unknown fields, bad quantities, and empty items
+      const unknownField = await callTool("create_order", {
+        customerId: "cust-1",
+        org_id: "step-06-other-org",
+        items: [{ productId: "prod-1", quantity: 1 }],
+      });
+      expect(unknownField.isError).toBe(true);
+
+      const badQty = await callTool("create_order", {
+        customerId: "cust-1",
+        items: [{ productId: "prod-1", quantity: 0 }],
+      });
+      expect(badQty.isError).toBe(true);
+
+      const dupProd = await callTool("create_order", {
+        customerId: "cust-1",
+        items: [
+          { productId: "prod-1", quantity: 1 },
+          { productId: "prod-1", quantity: 2 },
+        ],
+      });
+      expect(dupProd.isError).toBe(true);
+      expect((dupProd.content[0] as { text: string }).text).toContain("Duplicate productId");
+
+      // Missing or cross-tenant customer/product returns identical not-found errors
+      const missingCustomer = await callTool("create_order", {
+        customerId: "foreign-cust",
+        items: [{ productId: "prod-1", quantity: 1 }],
+      });
+      expect(missingCustomer.isError).toBe(true);
+      expect((missingCustomer.content[0] as { text: string }).text).toBe("Customer not found.");
+
+      const missingProduct = await callTool("create_order", {
+        customerId: "cust-1",
+        items: [{ productId: "foreign-prod", quantity: 1 }],
+      });
+      expect(missingProduct.isError).toBe(true);
+      expect((missingProduct.content[0] as { text: string }).text).toBe("One or more products were not found.");
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("create_order rolls back the entire forTenant transaction when an item insert fails", async () => {
+    const { forTenant } = await import("../src/db");
+    const { runCreateOrder } = await import("../src/sales-queries");
+    const ops: string[] = [];
+    let itemInsertCount = 0;
+
+    const fakeFactory = () =>
+      ({
+        connect: async () => {},
+        query: async (sql: string) => {
+          ops.push(sql.trim().split(/\s+/).slice(0, 3).join(" "));
+          if (sql.includes("FROM public.customers")) {
+            return { rows: [{ customer_id: "cust-1", name: "Ayesha" }] };
+          }
+          if (sql.includes("FROM public.products")) {
+            return {
+              rows: [
+                { product_id: "prod-1", name: "Shelf", catalog_price: "10.00" },
+                { product_id: "prod-2", name: "Scanner", catalog_price: "20.00" },
+              ],
+            };
+          }
+          if (sql.includes("INSERT INTO public.order_items")) {
+            itemInsertCount += 1;
+            if (itemInsertCount === 2) {
+              throw new Error("constraint failure on second item");
+            }
+          }
+          return { rows: [] };
+        },
+        end: async () => {},
+      }) as unknown as import("pg").Client;
+
+    await expect(
+      forTenant(
+        { HYPERDRIVE: { connectionString: "postgresql://mcp_connector:pw@hd.example/neondb" } as unknown as Hyperdrive },
+        "step-06-regression-org",
+        (execute) =>
+          runCreateOrder(execute, "step-06-regression-org", {
+            customerId: "cust-1",
+            items: [
+              { productId: "prod-1", quantity: 1 },
+              { productId: "prod-2", quantity: 1 },
+            ],
+          }),
+        fakeFactory,
+      ),
+    ).rejects.toThrow("constraint failure on second item");
+
+    expect(ops).toContain("BEGIN");
+    expect(ops).toContain("ROLLBACK");
+    expect(ops).not.toContain("COMMIT");
+  });
+
+  it("static query inspection catches missing org_id filters that RLS alone would mask", async () => {
+    const { BUSINESS_QUESTION_SQL } = await import("../src/sales-queries");
+    const hasOrgFilter = (sql: string) => /\borg_id\s*=\s*\$\d+/i.test(sql);
+
+    for (const [name, sql] of Object.entries(BUSINESS_QUESTION_SQL)) {
+      expect(hasOrgFilter(sql), `${name} must include org_id = $1`).toBe(true);
+    }
+
+    const plantedBugMissingOrgId = "SELECT order_id, customer_id FROM public.orders ORDER BY order_date DESC";
+    expect(hasOrgFilter(plantedBugMissingOrgId)).toBe(false);
   });
 });
