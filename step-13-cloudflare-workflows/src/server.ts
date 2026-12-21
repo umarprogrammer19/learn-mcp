@@ -1,0 +1,1278 @@
+import { McpServer } from "@modelcontextprotocol/server";
+import type { ServerNotifier, ServerContext } from "@modelcontextprotocol/server";
+import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
+import { env } from "cloudflare:workers";
+import { z } from "zod";
+import {
+  CompanyOperationError,
+  InviteMemberInputSchema,
+  RemoveMemberInputSchema,
+  UpdateCompanyPlaybookInputSchema,
+  UpdateCompanySettingsInputSchema,
+  getCompanySettings,
+  inviteOrganizationMember,
+  removeOrganizationMember,
+  updateCompanyPlaybook,
+  updateCompanySettings,
+} from "./company";
+import { forTenant, withNeonExecutor } from "./db";
+import { embedTexts, type WorkersAiBinding } from "./embeddings";
+import {
+  ImportNotFoundError,
+  ImportValidationError,
+  enqueueOrderImport,
+  getImportStatus,
+} from "./imports";
+import {
+  AddPolicyDocumentInputSchema,
+  FindProductsInputSchema,
+  RetrievalError,
+  SearchPolicyInputSchema,
+  findProductsByMeaning,
+  searchSalesPolicy,
+  upsertPolicyDocument,
+} from "./retrieval";
+import {
+  BusinessQuestionSchema,
+  CompareQuestionSchema,
+  CreateOrderInputSchema,
+  GetSalesSummaryInputSchema,
+  ListOrdersInputSchema,
+  SalesInputError,
+  runBusinessQuestion,
+  runCompareDesigns,
+  runCreateOrder,
+  runDescribeSchema,
+  runGetOrderFormCatalog,
+  runGetSalesSummary,
+  runListOrders,
+  type SqlQueryExecutor,
+} from "./sales-queries";
+import { WIDGET_URIS, registerWidgetResources } from "./widgets";
+import {
+  ReportAuthorizationError,
+  ReportNotFoundError,
+  ReportStateError,
+  approveReport,
+  getReportStatus,
+  startSalesReport,
+} from "./workflows/sales-report";
+import { createSkillsExtension } from "./skills";
+import { MAX_DRAFT_QUANTITY, UserStateError, getUserStateStub } from "./user-state";
+import {
+  listOrganizationMembers,
+  listUserCompanies,
+  resolveVerifiedTenantContext,
+  type TenantContext,
+} from "./tenant";
+
+export interface CreateServerOptions {
+  queryExecutor?: SqlQueryExecutor;
+  embedder?: (texts: string[]) => Promise<number[][]>;
+  now?: () => number;
+}
+
+function errorResult(message: string) {
+  return {
+    content: [{ type: "text" as const, text: message }],
+    isError: true,
+  };
+}
+
+function safeDatabaseError() {
+  return errorResult("Database query failed. Please verify the Neon database configuration and try again.");
+}
+
+function jsonToolResult<T extends Record<string, unknown>>(payload: T) {
+  return {
+    content: [
+      {
+        type: "text" as const,
+        text: JSON.stringify(payload, null, 2),
+      },
+    ],
+    structuredContent: payload,
+  };
+}
+
+// The factory. The handler calls it for every request, so each request gets its
+// own server. Tools access bindings via `env` from cloudflare:workers.
+// Never move the McpServer outside this function.
+export function createServer(
+  _getNotifier: () => ServerNotifier | undefined,
+  options?: CreateServerOptions,
+): McpServer {
+  const server = new McpServer(
+    { name: "learn-mcp-step-13", version: "0.1.0" },
+    { capabilities: {} },
+  );
+  registerWidgetResources(server);
+
+  const embedBatch = (texts: string[]): Promise<number[][]> =>
+    options?.embedder
+      ? options.embedder(texts)
+      : embedTexts(texts, {
+          ai: (env as { AI?: WorkersAiBinding }).AI,
+          embeddingModeEnv: (env as { EMBEDDING_MODE?: string }).EMBEDDING_MODE,
+        });
+
+  const runSchema = () =>
+    options?.queryExecutor
+      ? runDescribeSchema(options.queryExecutor)
+      : withNeonExecutor(env, runDescribeSchema);
+
+  const runForOrg = <T>(
+    tenant: TenantContext,
+    fn: (execute: SqlQueryExecutor) => Promise<T>,
+  ): Promise<T> =>
+    options?.queryExecutor
+      ? fn(options.queryExecutor)
+      : forTenant(env, tenant, fn);
+
+  async function requireTenantContext(
+    extra: ServerContext | undefined,
+  ): Promise<TenantContext | null> {
+    return resolveVerifiedTenantContext(env, extra?.http?.authInfo);
+  }
+
+  async function enforceWriteRateLimit(
+    tenant: TenantContext,
+  ): Promise<ReturnType<typeof errorResult> | null> {
+    const stub = getUserStateStub(env, tenant);
+    const nowMs = options?.now ? options.now() : Date.now();
+    const rl = await stub.checkAndRecordWrite(nowMs);
+    if (!rl.allowed) {
+      return errorResult(
+        `Rate limit exceeded: maximum ${rl.limit} write-tool calls per minute. Please wait ${rl.retryAfterSeconds} second(s) (until ${rl.resetAtIso}) before retrying; retrying sooner will not succeed.`,
+      );
+    }
+    return null;
+  }
+
+  createSkillsExtension({
+    env,
+    requireTenantContext,
+    runForOrg,
+  }).attach(server);
+
+  // ============================================================
+  // Read-only Neon sales & schema tools
+  // ============================================================
+
+  server.registerTool(
+    "describe_schema",
+    {
+      title: "Describe sales schema",
+      description:
+        "Inspect the normalized 3NF sales tables (customers, categories, products, orders, order_items), including columns, primary keys, foreign keys, and constraints. Use this before answering questions about how the database is structured. Returns schema metadata only (no sample rows).",
+      inputSchema: z.object({}),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (_input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+
+      try {
+        const schema = await runSchema();
+        return jsonToolResult(schema);
+      } catch {
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "answer_business_question",
+    {
+      title: "Answer business question",
+      description:
+        "Answer one of ten predefined sales questions for the signed-in user's organization using fixed, parameterized SQL against the normalized Neon tables. Never accepts raw SQL.",
+      inputSchema: z.object({
+        question: BusinessQuestionSchema.describe(
+          "Predefined business question to answer from your organization's normalized sales data.",
+        ),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ question }, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+
+      try {
+        const result = await runForOrg(tenant, (execute) =>
+          runBusinessQuestion(execute, tenant.orgId, question),
+        );
+        return jsonToolResult(result);
+      } catch {
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "compare_designs",
+    {
+      title: "Compare flat vs. normalized designs",
+      description:
+        "Compare staging.flat_sales against the normalized 3NF tables for your organization to show concrete anomalies (inconsistent customer cities, multi-product cells, or revenue/line comparisons).",
+      inputSchema: z.object({
+        question: CompareQuestionSchema.describe(
+          "Comparison check to run across staging.flat_sales and the normalized 3NF tables.",
+        ),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ question }, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+
+      try {
+        const comparison = await runForOrg(tenant, (execute) =>
+          runCompareDesigns(execute, tenant.orgId, question),
+        );
+        return jsonToolResult(comparison);
+      } catch {
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  registerAppTool(
+    server,
+    "list_orders",
+    {
+      title: "List orders (Orders Table widget)",
+      description:
+        "Show the interactive OrdersTable widget and list recent orders for the signed-in company with optional date-range, customer, and product filters and cursor pagination. Use this whenever the user asks to view, browse, or filter orders.",
+      inputSchema: ListOrdersInputSchema,
+      outputSchema: z.object({
+        orgId: z.string(),
+        orders: z.array(z.record(z.string(), z.unknown())),
+        pageSize: z.number().int(),
+        hasMore: z.boolean(),
+        nextCursor: z.string().nullable(),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          resourceUri: WIDGET_URIS.ORDERS_TABLE,
+        },
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+
+      try {
+        const page = await runForOrg(tenant, (execute) =>
+          runListOrders(execute, tenant.orgId, input),
+        );
+        return jsonToolResult(page);
+      } catch (error) {
+        if (error instanceof SalesInputError) {
+          return errorResult(error.message);
+        }
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  registerAppTool(
+    server,
+    "get_sales_summary",
+    {
+      title: "Get sales summary (Sales Chart widget)",
+      description:
+        "Show the interactive SalesChart widget and summarize organization sales totals grouped by month, product, or customer, with optional date-range filtering. Use this whenever the user asks for charts, trends, revenue breakdowns, or sales totals.",
+      inputSchema: GetSalesSummaryInputSchema,
+      outputSchema: z.object({
+        orgId: z.string(),
+        groupBy: z.enum(["month", "product", "customer"]),
+        dateFrom: z.string().nullable(),
+        dateTo: z.string().nullable(),
+        totals: z.object({
+          orderCount: z.number().int(),
+          unitsSold: z.number().int(),
+          totalRevenue: z.string(),
+        }),
+        groupCount: z.number().int(),
+        groups: z.array(z.record(z.string(), z.unknown())),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          resourceUri: WIDGET_URIS.SALES_CHART,
+        },
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+
+      try {
+        const summary = await runForOrg(tenant, (execute) =>
+          runGetSalesSummary(execute, tenant.orgId, input),
+        );
+        return jsonToolResult(summary);
+      } catch (error) {
+        if (error instanceof SalesInputError) {
+          return errorResult(error.message);
+        }
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "create_order",
+    {
+      title: "Create order",
+      description:
+        "Create a new order and its line items in a single database transaction for the signed-in user's organization, snapshotting current product prices into order_items.unit_price.",
+      inputSchema: CreateOrderInputSchema,
+      outputSchema: z.object({
+        orgId: z.string(),
+        orderId: z.string(),
+        customerId: z.string(),
+        orderDate: z.string(),
+        lineCount: z.number().int(),
+        totalUnits: z.number().int(),
+        totalAmount: z.string(),
+        items: z.array(
+          z.object({
+            lineNo: z.number().int(),
+            productId: z.string(),
+            productName: z.string(),
+            quantity: z.number().int(),
+            unitPrice: z.string(),
+            lineTotal: z.string(),
+          }),
+        ),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+      const limited = await enforceWriteRateLimit(tenant);
+      if (limited) return limited;
+
+      try {
+        const created = await runForOrg(tenant, (execute) =>
+          runCreateOrder(execute, tenant.orgId, input),
+        );
+        return jsonToolResult(created);
+      } catch (error) {
+        if (error instanceof SalesInputError) {
+          return errorResult(error.message);
+        }
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  registerAppTool(
+    server,
+    "open_order_form",
+    {
+      title: "Open order form (Order Form widget)",
+      description:
+        "Show the interactive OrderForm widget pre-populated with the signed-in company's customers and products so the user can enter and submit a new order via create_order. Use this when the user asks to place, enter, or create an order interactively.",
+      inputSchema: z.object({}).strict(),
+      outputSchema: z.object({
+        orgId: z.string(),
+        customers: z.array(z.record(z.string(), z.unknown())),
+        products: z.array(z.record(z.string(), z.unknown())),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          resourceUri: WIDGET_URIS.ORDER_FORM,
+        },
+      },
+    },
+    async (_input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+
+      try {
+        const catalog = await runForOrg(tenant, (execute) =>
+          runGetOrderFormCatalog(execute, tenant.orgId),
+        );
+        return jsonToolResult(catalog);
+      } catch {
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  // ============================================================
+  // Per-user draft order tools (Durable Object: UserState)
+  // ============================================================
+
+  const AddToDraftInputSchema = z
+    .object({
+      customerId: z.string().trim().min(1).max(64).describe("Customer ID for this draft order."),
+      productId: z.string().trim().min(1).max(64).describe("Product ID to add or update in the draft."),
+      quantity: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_DRAFT_QUANTITY)
+        .describe(`Positive integer quantity (1-${MAX_DRAFT_QUANTITY}).`),
+      orderDate: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/, "orderDate must be YYYY-MM-DD.")
+        .optional()
+        .describe("Optional order date (YYYY-MM-DD)."),
+    })
+    .strict();
+
+  server.registerTool(
+    "add_to_draft",
+    {
+      title: "Add item to draft order",
+      description:
+        "Add or update an item in your signed-in user's per-user draft order (stored in Durable Objects). Validates customer and product against your company's Neon catalog first.",
+      inputSchema: AddToDraftInputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+      const limited = await enforceWriteRateLimit(tenant);
+      if (limited) return limited;
+
+      try {
+        await runForOrg(tenant, async (execute) => {
+          const customers = await execute(
+            `SELECT customer_id FROM public.customers WHERE org_id = $1 AND customer_id = $2 LIMIT 1`,
+            [tenant.orgId, input.customerId],
+          );
+          if (customers.length === 0) {
+            throw new SalesInputError("Customer not found.");
+          }
+          const products = await execute(
+            `SELECT product_id FROM public.products WHERE org_id = $1 AND product_id = $2 LIMIT 1`,
+            [tenant.orgId, input.productId],
+          );
+          if (products.length === 0) {
+            throw new SalesInputError("Product not found.");
+          }
+        });
+
+        const stub = getUserStateStub(env, tenant);
+        const draft = await stub.upsertDraftItem({
+          customerId: input.customerId,
+          productId: input.productId,
+          quantity: input.quantity,
+          orderDate: input.orderDate,
+          nowMs: options?.now ? options.now() : undefined,
+        });
+        return jsonToolResult({
+          orgId: tenant.orgId,
+          userId: tenant.userId,
+          draft,
+        });
+      } catch (error) {
+        if (error instanceof SalesInputError || error instanceof UserStateError) {
+          return errorResult(error.message);
+        }
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "view_draft",
+    {
+      title: "View draft order",
+      description:
+        "View your current per-user draft order stored in Durable Objects.",
+      inputSchema: z.object({}).strict(),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (_input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+      const stub = getUserStateStub(env, tenant);
+      const draft = await stub.getDraft();
+      return jsonToolResult({
+        orgId: tenant.orgId,
+        userId: tenant.userId,
+        hasDraft: draft !== null,
+        draft,
+      });
+    },
+  );
+
+  server.registerTool(
+    "clear_draft",
+    {
+      title: "Clear draft order",
+      description:
+        "Discard your current per-user draft order without placing an order.",
+      inputSchema: z.object({}).strict(),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (_input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+      const limited = await enforceWriteRateLimit(tenant);
+      if (limited) return limited;
+
+      const stub = getUserStateStub(env, tenant);
+      const result = await stub.clearDraft();
+      return jsonToolResult({
+        orgId: tenant.orgId,
+        userId: tenant.userId,
+        ...result,
+      });
+    },
+  );
+
+  server.registerTool(
+    "submit_draft",
+    {
+      title: "Submit draft order",
+      description:
+        "Validate and submit your per-user draft order to Neon idempotently using the draft's stable key, clearing the draft only after persistence succeeds.",
+      inputSchema: z.object({}).strict(),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (_input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+      const limited = await enforceWriteRateLimit(tenant);
+      if (limited) return limited;
+
+      const stub = getUserStateStub(env, tenant);
+      const draft = await stub.getDraft();
+      if (!draft || draft.items.length === 0) {
+        return errorResult("No active draft order to submit. Add items with add_to_draft first.");
+      }
+
+      try {
+        const order = await runForOrg(tenant, (execute) =>
+          runCreateOrder(
+            execute,
+            tenant.orgId,
+            {
+              customerId: draft.customerId,
+              orderDate: draft.orderDate,
+              items: draft.items,
+            },
+            draft.draftId,
+          ),
+        );
+        await stub.clearDraft();
+        return jsonToolResult(order);
+      } catch (error) {
+        if (error instanceof SalesInputError) {
+          return errorResult(error.message);
+        }
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "bulk_import_orders",
+    {
+      title: "Bulk import orders from CSV",
+      description:
+        "Validate a CSV of historical orders (header: customer_id,product_id,quantity,order_date; max 256 KB / 500 rows), queue batches of 50 onto Cloudflare Queues for your authenticated company, and return an importId immediately. Requires admin role.",
+      inputSchema: z.object({ csv: z.string().min(1) }).strict(),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+      if (tenant.role !== "admin") {
+        return errorResult("Forbidden: admin role is required to start bulk order imports.");
+      }
+      const limited = await enforceWriteRateLimit(tenant);
+      if (limited) return limited;
+
+      try {
+        const queued = await enqueueOrderImport(env, tenant, input.csv);
+        return jsonToolResult(queued);
+      } catch (error) {
+        if (error instanceof ImportValidationError || error instanceof SalesInputError) {
+          return errorResult(error.message);
+        }
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "get_import_status",
+    {
+      title: "Get bulk order import status",
+      description:
+        "Check progress, processed/failed/pending counts, and row-level failure reasons for an import started by the signed-in user in your authenticated company.",
+      inputSchema: z.object({ importId: z.string().min(1).max(128) }).strict(),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+
+      try {
+        const status = await getImportStatus(env, tenant, input.importId);
+        return jsonToolResult({ ...status });
+      } catch (error) {
+        if (error instanceof ImportNotFoundError) {
+          return errorResult(error.message);
+        }
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "start_sales_report",
+    {
+      title: "Start durable sales report Workflow",
+      description:
+        "Start a durable Cloudflare Workflow to summarize a full year of sales from Neon for your authenticated company and wait for admin approval before publishing. Returns runId immediately.",
+      inputSchema: z
+        .object({
+          year: z.number().int().min(2000).max(2100).optional(),
+        })
+        .strict(),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+      const limited = await enforceWriteRateLimit(tenant);
+      if (limited) return limited;
+
+      try {
+        const started = await startSalesReport(env, tenant, { year: input.year });
+        return jsonToolResult(started);
+      } catch {
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "get_report_status",
+    {
+      title: "Get sales report Workflow status",
+      description:
+        "Check the current step, status, any error or refusal reason, and the compact summary of a sales report Workflow run for your authenticated company.",
+      inputSchema: z
+        .object({
+          runId: z.string().min(1).max(128),
+        })
+        .strict(),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+
+      try {
+        const status = await getReportStatus(env, tenant, input.runId);
+        return jsonToolResult(status);
+      } catch (error) {
+        if (error instanceof ReportNotFoundError) {
+          return errorResult(error.message);
+        }
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "approve_report",
+    {
+      title: "Approve or reject a waiting sales report",
+      description:
+        "Send an approval or rejection event to a sales report Workflow run waiting in awaiting_approval. Requires admin role in your authenticated company.",
+      inputSchema: z
+        .object({
+          runId: z.string().min(1).max(128),
+          approved: z.boolean().optional(),
+        })
+        .strict(),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+      if (tenant.role !== "admin") {
+        return errorResult("Forbidden: admin role is required to approve sales reports.");
+      }
+      const limited = await enforceWriteRateLimit(tenant);
+      if (limited) return limited;
+
+      try {
+        const result = await approveReport(env, tenant, {
+          runId: input.runId,
+          approved: input.approved,
+        });
+        return jsonToolResult(result);
+      } catch (error) {
+        if (
+          error instanceof ReportAuthorizationError ||
+          error instanceof ReportNotFoundError ||
+          error instanceof ReportStateError
+        ) {
+          return errorResult(error.message);
+        }
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  // ============================================================
+  // Organization admin tools (D1 auth)
+  // ============================================================
+
+  server.registerTool(
+    "list_company_members",
+    {
+      title: "List company members",
+      description:
+        "List members of your currently authenticated company (organization). Requires admin role in the organization.",
+      inputSchema: z.object({}),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (_input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+      if (tenant.role !== "admin") {
+        return errorResult("Forbidden: only organization admins can list company members.");
+      }
+
+      const members = await listOrganizationMembers(env, tenant.orgId);
+      return {
+        content: [
+          {
+            type: "text",
+            text: `${members.length} member(s) in your company.`,
+          },
+        ],
+        structuredContent: { members },
+      };
+    },
+  );
+
+  server.registerTool(
+    "list_my_companies",
+    {
+      title: "List my companies",
+      description:
+        "List active companies you belong to. To switch companies, reconnect your MCP client and select another company during OAuth login.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        currentOrgId: z.string(),
+        companies: z.array(
+          z.object({
+            orgId: z.string(),
+            name: z.string(),
+            slug: z.string(),
+            role: z.enum(["admin", "member"]),
+            tier: z.enum(["shared", "enterprise"]),
+            isCurrent: z.boolean(),
+          }),
+        ),
+        switchInstruction: z.string(),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (_input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+
+      const companies = await listUserCompanies(env, tenant.userId, tenant.orgId);
+      return jsonToolResult({
+        currentOrgId: tenant.orgId,
+        companies,
+        switchInstruction:
+          "Reconnect your MCP client and pick another company during sign-in to work in that company.",
+      });
+    },
+  );
+
+  server.registerTool(
+    "get_company_settings",
+    {
+      title: "Get company settings",
+      description:
+        "Get currency, fiscal year start month, and sales threshold settings for your signed-in company.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        orgId: z.string(),
+        currency: z.string(),
+        fiscalYearStart: z.number().int(),
+        salesThreshold: z.string(),
+        source: z.enum(["cache", "database", "default"]),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (_input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+
+      try {
+        const settings = await getCompanySettings(env, tenant, (fn) => runForOrg(tenant, fn));
+        return jsonToolResult({ ...settings });
+      } catch {
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "update_company_settings",
+    {
+      title: "Update company settings",
+      description:
+        "Update currency, fiscal year start month, and sales threshold for your signed-in company. Requires admin role.",
+      inputSchema: UpdateCompanySettingsInputSchema,
+      outputSchema: z.object({
+        orgId: z.string(),
+        currency: z.string(),
+        fiscalYearStart: z.number().int(),
+        salesThreshold: z.string(),
+        source: z.enum(["cache", "database", "default"]),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+      const limited = await enforceWriteRateLimit(tenant);
+      if (limited) return limited;
+
+      try {
+        const updated = await updateCompanySettings(env, tenant, input, (fn) => runForOrg(tenant, fn));
+        return jsonToolResult({ ...updated });
+      } catch (error) {
+        if (error instanceof CompanyOperationError) {
+          return errorResult(error.message);
+        }
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "update_company_playbook",
+    {
+      title: "Update company playbook",
+      description:
+        "Update your signed-in company's playbook settings (sales targets, product terms, and sign-off steps) served by the company-playbook skill. Requires admin role; never accepts a company ID from input.",
+      inputSchema: UpdateCompanyPlaybookInputSchema,
+      outputSchema: z.object({
+        orgId: z.string(),
+        salesTargets: z.string(),
+        productTerms: z.string(),
+        signOffSteps: z.string(),
+        updatedAt: z.string(),
+        source: z.enum(["cache", "database", "default"]),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+      const limited = await enforceWriteRateLimit(tenant);
+      if (limited) return limited;
+
+      try {
+        const updated = await updateCompanyPlaybook(env, tenant, input, (fn) => runForOrg(tenant, fn));
+        return jsonToolResult({ ...updated });
+      } catch (error) {
+        if (error instanceof CompanyOperationError) {
+          return errorResult(error.message);
+        }
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "invite_member",
+    {
+      title: "Invite member",
+      description:
+        "Create a pending organization invitation for an email address in your signed-in company. Requires admin role.",
+      inputSchema: InviteMemberInputSchema,
+      outputSchema: z.object({
+        invitationId: z.string(),
+        organizationId: z.string(),
+        email: z.string(),
+        role: z.enum(["admin", "member"]),
+        status: z.literal("pending"),
+        expiresAt: z.string(),
+        acceptPath: z.string(),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+      const limited = await enforceWriteRateLimit(tenant);
+      if (limited) return limited;
+
+      try {
+        const invited = await inviteOrganizationMember(env, tenant, input);
+        return jsonToolResult(invited);
+      } catch (error) {
+        if (error instanceof CompanyOperationError) {
+          return errorResult(error.message);
+        }
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "remove_member",
+    {
+      title: "Remove member",
+      description:
+        "Remove a member from your signed-in company. Requires admin role; takes effect on the removed user's next request.",
+      inputSchema: RemoveMemberInputSchema,
+      outputSchema: z.object({
+        organizationId: z.string(),
+        removedUserId: z.string(),
+        removed: z.boolean(),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+      const limited = await enforceWriteRateLimit(tenant);
+      if (limited) return limited;
+
+      try {
+        const removed = await removeOrganizationMember(env, tenant, input);
+        return jsonToolResult(removed);
+      } catch (error) {
+        if (error instanceof CompanyOperationError) {
+          return errorResult(error.message);
+        }
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "search_sales_policy",
+    {
+      title: "Search sales policy",
+      description:
+        "Search your company's sales policies by meaning (discounts, returns, credit terms). Returns cited passages (documentId and lineNo) or abstains when policies do not cover the question.",
+      inputSchema: SearchPolicyInputSchema,
+      outputSchema: z.object({
+        orgId: z.string(),
+        query: z.string(),
+        threshold: z.number(),
+        abstained: z.boolean(),
+        passages: z.array(
+          z.object({
+            documentId: z.string(),
+            lineNo: z.number(),
+            content: z.string(),
+            similarity: z.number(),
+          }),
+        ),
+        message: z.string(),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+
+      try {
+        const [queryVector] = await embedBatch([input.query]);
+        const result = await runForOrg(tenant, (execute) =>
+          searchSalesPolicy(execute, tenant.orgId, input.query, queryVector),
+        );
+        return jsonToolResult(result);
+      } catch (error) {
+        if (error instanceof RetrievalError) {
+          return errorResult(error.message);
+        }
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "find_products",
+    {
+      title: "Find products by meaning",
+      description:
+        "Search your company's product catalog by meaning using product descriptions (for example cold storage or barcode hardware). Cite returned productId and description.",
+      inputSchema: FindProductsInputSchema,
+      outputSchema: z.object({
+        orgId: z.string(),
+        query: z.string(),
+        threshold: z.number(),
+        abstained: z.boolean(),
+        products: z.array(
+          z.object({
+            productId: z.string(),
+            name: z.string(),
+            categoryId: z.string(),
+            description: z.string(),
+            catalogPrice: z.string(),
+            similarity: z.number(),
+          }),
+        ),
+        message: z.string().optional(),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+
+      try {
+        const [queryVector] = await embedBatch([input.query]);
+        const result = await runForOrg(tenant, (execute) =>
+          findProductsByMeaning(execute, tenant.orgId, input.query, queryVector, input.limit),
+        );
+        return jsonToolResult(result);
+      } catch (error) {
+        if (error instanceof RetrievalError) {
+          return errorResult(error.message);
+        }
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  server.registerTool(
+    "add_policy_document",
+    {
+      title: "Add or replace policy document",
+      description:
+        "Split a policy document into one passage per rule, embed each rule, and replace any prior version for your signed-in company. Requires admin role.",
+      inputSchema: AddPolicyDocumentInputSchema,
+      outputSchema: z.object({
+        orgId: z.string(),
+        documentId: z.string(),
+        title: z.string(),
+        passageCount: z.number(),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input, extra) => {
+      const tenant = await requireTenantContext(extra);
+      if (!tenant) {
+        return errorResult("Unauthorized: valid organization membership is required.");
+      }
+      if (tenant.role !== "admin") {
+        return errorResult("Forbidden: only organization admins can add or update policy documents.");
+      }
+      const limited = await enforceWriteRateLimit(tenant);
+      if (limited) return limited;
+
+      try {
+        const saved = await runForOrg(tenant, (execute) =>
+          upsertPolicyDocument(execute, tenant.orgId, input, embedBatch),
+        );
+        return jsonToolResult(saved);
+      } catch (error) {
+        if (error instanceof RetrievalError) {
+          return errorResult(error.message);
+        }
+        return safeDatabaseError();
+      }
+    },
+  );
+
+  return server;
+}
