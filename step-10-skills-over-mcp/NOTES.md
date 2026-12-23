@@ -55,7 +55,11 @@ Step 10 adds **Skills over MCP** (`io.modelcontextprotocol/skills`, SEP-2640 Bet
     - In ChatGPT testing of `get_sales_summary`, the January–October monthly groups returned `16` orders and `5,387.50` revenue, while overall totals returned `19` orders and `6,135.00` revenue. Recorded for investigation without modifying production data or code.
   - **Policy Embeddings (`scripts/embed-policies.mjs`):** Not yet run with `WORKERS_AI_API_TOKEN` on Step 10 Neon branches (`policy_passages` count = `0`).
 
+## Project Defence
+
+- **Project Defence:** **Not available**
+
 ## Reflection
 I learned how the Skills over MCP extension (`@modelcontextprotocol/server/ext/skills`) pairs progressive-disclosure `SKILL.md` playbooks with SHA-256 file digests and `cacheScope: "private"` so a multi-tenant server can serve both shared workflows and tenant-specific playbooks without leaking across companies.
 The hardest part was ensuring end-to-end OAuth + KDF + Hyperdrive isolation on Free plans while verifying how ChatGPT's `private_key_jwt` CIMD differs from Claude's `none` public PKCE flow during automated live testing.
-Next on my own, I will complete manual Claude and ChatGPT client testing with screenshots, run `embed-policies.mjs` for live `bge-m3` vectors, and explore Durable Objects in Step 11.
+Next on my own, I will run `embed-policies.mjs` for live `bge-m3` vectors, investigate the `get_sales_summary` monthly-vs-total discrepancy, and explore Durable Objects in Step 11.

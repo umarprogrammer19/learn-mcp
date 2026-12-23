@@ -41,7 +41,7 @@ https://learn-mcp-step-07.uf-firstmcp.workers.dev/mcp
 ### Limitations & Remaining Actions
 - `resolveActiveMembership` selects `LIMIT 1` from `member`, so multi-company demonstration uses two separate user accounts (no `/consent` org switcher for a single multi-org user).
 - `npm run test:db` was not run locally because `.dev.vars` is not configured; live Neon RLS was verified directly against `step-07` and `step-07-enterprise` using `mcp_connector`.
-- Rotate the two temporary test account passwords if needed, then commit, tag `step-07-done`, push via GitHub Desktop, and update the submission form.
+- `step-07-done` tag is created locally; ensure `main` and tags are pushed via GitHub Desktop and the submission form is updated.
 
 ## Reflection
 I learned how to combine D1 tenant registry lookups, a single allowlisted Hyperdrive router (`forTenant`), and Postgres forced RLS so tools stay unaware of whether a company runs on a shared or dedicated database.

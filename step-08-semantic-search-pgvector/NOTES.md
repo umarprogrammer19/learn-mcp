@@ -46,9 +46,9 @@ https://learn-mcp-step-08.uf-firstmcp.workers.dev/mcp
 - `git diff --check`: passed.
 
 ### Project Defence & Remaining Items
-- **Project Defence:** *Pending — add your <=5 minute recording link here before submitting.*
+- **Project Defence:** **Not available**
 - **Limitations:** `npm run test:db` was not run locally without `.dev.vars`; live Neon `pgvector` and RLS were verified directly against `step-08` and `step-08-enterprise` via `mcp_connector`.
-- **Git & Submission:** Commit `step-08-semantic-search-pgvector/`, tag `step-08-done`, push via GitHub Desktop, and update the submission form.
+- **Git & Submission:** `step-08-done` tag is created locally; ensure `main` and tags are pushed via GitHub Desktop and the submission form is updated.
 
 ## Reflection
 I learned how to store 1,024-dimension `bge-m3` embeddings in Postgres with `pgvector` under forced row-level security so semantic search cites exact document lines or abstains below a tuned threshold.

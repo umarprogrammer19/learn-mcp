@@ -1,3 +1,5 @@
+Live server: https://learn-mcp-step-13.fde-hackathon-second.workers.dev/mcp
+
 # Step 13: Cloudflare Workflows — Deployment & Verification Notes
 
 ## 1. Deployment Summary
@@ -97,3 +99,9 @@ Manual MCP client testing screenshots are present in `step-13-cloudflare-workflo
   - `claude-plugin.png` (1307 x 274 PNG)
 - **ChatGPT:**
   - `chatgpt.png` (1625 x 966 PNG)
+
+## Reflection
+
+- **What I learned:** How Cloudflare Workflows (`GenerateSalesReportWorkflow`) run durable multi-step sales aggregation with keyset pagination, pause cleanly at `step.waitForEvent("report-approval")`, and enforce pre-publish D1 membership and `admin` role checks before writing a published report.
+- **What was hard, and how I got past it:** Handling Neon direct `ETIMEDOUT` timeouts from the local shell during post-verification checks while confirming Worker-side Neon connectivity, `mcp_connector` RLS, and full Workflow lifecycle execution (`complete: 2`) through `verify-live.mjs` and `cf workflows`.
+- **What I will learn next on my own:** Exposing the Step 13 Workflow through the standard MCP Tasks extension (`io.modelcontextprotocol/tasks`) with `input_required` elicitation and `tasks/update` in Step 14.

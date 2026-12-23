@@ -2,7 +2,7 @@
 
 Live server: https://learn-mcp-step-11.uf-firstmcp.workers.dev/mcp
 Route: On my own
-Hours: in class ___ · at home ___ · total ___
+Hours: Not recorded
 
 ## What I built and how to run it
 
@@ -71,16 +71,12 @@ Cloudflare Free allows 10 Hyperdrive configurations (`9/10` were already in use)
 - **Cloudflare Worker CPU Telemetry (`workersInvocationsAdaptive`, 2-hour window):** `requests: 170`, `errors: 0`, `subrequests: 210`, `cpuTimeP50: 14,024 µs`, `cpuTimeP75: 26,659 µs`, `cpuTimeP99: 81,942 µs`, `max.cpuTime: 111,882 µs` (zero CPU-limit / Error 1102 failures on Free plan).
 
 ### Manual Client Verification Screenshots
-- **Claude:** `claude/claude-mcp.png`, `claude/claude.png`, `claude/claude1.png`
-- **ChatGPT:** `chatgpt/chatgpt.png`
+- **Claude:** `claude-mcp.png`, `claude.png`, `claude1.png`
+- **ChatGPT:** `chatgpt.png`
 
 ## Known Limitations & Pending Items
 
 - **Live 24-hour wall-clock alarm expiry:** Not waited out against the live Worker; verified deterministically in `test/user-state.test.ts` with controlled clocks.
-
-## Practice
-
-Practice: (pending)
 
 ## Reflection
 

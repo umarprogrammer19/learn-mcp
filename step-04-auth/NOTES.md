@@ -3,7 +3,12 @@ Live server: https://learn-mcp-step-04-cimd-test.uf-firstmcp.workers.dev/mcp
 # Step 04 notes: Adding Authorization with Better Auth and D1
 
 Defence video: https://youtu.be/8QOxufv1aRU
-Screenshots in `step-04-auth/`: `claude.png`, `claude1.png`, `claude2.png`, `chatgpt.png` (ready to commit)
+Screenshots in `step-04-auth/`: `claude.png`, `claude1.png`, `claude2.png`, `chatgpt.png`
+
+## Endpoints & Environments
+
+- **Active verified non-production Worker (`wrangler.nonproduction.jsonc`):** `learn-mcp-step-04-cimd-test` — MCP endpoint `https://learn-mcp-step-04-cimd-test.uf-firstmcp.workers.dev/mcp` (`ENVIRONMENT=development`, D1 `learn-mcp-step-04-cimd-test-auth`, KV `dff38174c1b84fc287e0e72fe11bf66d`, CIMD relay `/v1/nonproduction/fetch`).
+- **Configured production Worker (`wrangler.jsonc`):** `learn-mcp-step-04` — configured MCP endpoint `https://learn-mcp-step-04.uf-firstmcp.workers.dev/mcp` (`ENVIRONMENT=production`, D1 `learn-mcp-step-04-auth`, KV `e1e600f85b7b403c8e42545d630f4e42`, CIMD relay `/v1/fetch`). **Production status: `Not verified`** (D1 schema `initial.sql` + `0002_relay_nonces.sql` applied with `user_count = 0`; production secrets, `npm run deploy`, and live production MCP/OAuth checks remain unexecuted).
 
 ## What I built and how to run it
 
@@ -18,16 +23,6 @@ Screenshots in `step-04-auth/`: `claude.png`, `claude1.png`, `claude2.png`, `cha
 ## Verification status
 
 - **Local automated suites (2026-12-15):** Worker `npm run typecheck` and `npm test` **106/106 passed**; actual Worker local E2E `npm run test:e2e:local` **2/2 passed**; relay suite **33 passed, 1 skipped** (`render.yaml` absent in worktree), **0 failed**; redirect-envelope unit suite **9/9 passed**.
-- **Remote non-production checks (2026-12-15, Worker `9043f73f-32b6-476c-9835-13c2bb8fb66c`, Render `c24683f`):**
-  - Render `/health` returned `200 ok`; `/mcp` returned `401` with `WWW-Authenticate` protected-resource metadata; `/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-authorization-server` returned `200`.
-  - Unauthenticated relay `POST` returned `401`; unauthenticated `/internal/nonproduction/relay-nonce` returned `403`; cross-environment `/internal/production/relay-nonce` returned `404`.
-  - `npm run test:relay:nonproduction` passed (`OAuth redirect envelope validated (HTTP 200, /login).`), and `relay_nonces` in remote `learn-mcp-step-04-cimd-test-auth` recorded `nonce_count = 1`.
-  - Real Claude and ChatGPT connections and same-tenant shared-note access on the non-production endpoint were verified by the operator (screenshots saved in `step-04-auth/`).
-- **Still unverified remotely / out of scope for this submission:**
-  - Remote refresh-token exchange followed by a fresh authenticated MCP tool call (tested locally only).
-  - Remote negative cross-tenant isolation between two distinct disposable tenants (tested locally only).
-  - Production Worker `learn-mcp-step-04` (`wrangler.jsonc`): D1 schema (`initial.sql` + `0002_relay_nonces.sql`) is applied (`user_count = 0`), but production secrets and deployment remain unexecuted.
-  - Optional SSO (`@better-auth/sso`, Prompt 9): not implemented (optional in README).
 
 ## Reflection
 

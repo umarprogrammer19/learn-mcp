@@ -151,14 +151,6 @@ Practice: 1 B, 2 A, 3 C, 4 D, 5 A, 6 B, 7 D, 8 A, 9 C, 10 D
 
 *Domain 3, Claude Code (3.1 Claude Code Operation). Read:* [12.3 Permissions, and plan before you act](https://agentfactory.panaversity.org/building-ai-workers/agentic-coding/permissions-and-plan/)
 
-## Reflection
-
-**What I learned:** I learned how to design focused MCP tools with clear names, descriptions, strict Zod schemas, structured outputs, annotations, and recoverable errors. I also learned how to use Cloudflare Workers KV for persistent storage and cursor-based pagination.
-
-**What was hard:** Understanding the new stateless MCP protocol, configuring Workers KV correctly, handling pagination, and testing tool selection across Claude and ChatGPT were the most challenging parts.
-
-**What I will learn next:** I will learn how to build more advanced MCP applications with user authentication, user-specific data isolation, and additional real-world features.
-
 ## Completion checklist
 
 - [x] Server deployed to Cloudflare Workers (`learn-mcp-step-02`) — live `/mcp` URL recorded above
@@ -178,3 +170,9 @@ Practice: 1 B, 2 A, 3 C, 4 D, 5 A, 6 B, 7 D, 8 A, 9 C, 10 D
 - [x] Reflection completed (3 lines)
 - [x] Tagged `step-02-done` and pushed (do in GitHub Desktop)
 - [ ] Submitted via form (fork URL, step, live server URL)
+
+## Reflection
+
+- **What I learned:** I learned how to design focused MCP tools with clear names, descriptions, strict Zod schemas, structured outputs, annotations, and recoverable errors. I also learned how to use Cloudflare Workers KV for persistent storage and cursor-based pagination.
+- **What was hard, and how I got past it:** Understanding the new stateless MCP protocol, configuring Workers KV correctly, handling pagination, and testing tool selection across Claude and ChatGPT were the most challenging parts.
+- **What I will learn next on my own:** I will learn how to build more advanced MCP applications with user authentication, user-specific data isolation, and additional real-world features.

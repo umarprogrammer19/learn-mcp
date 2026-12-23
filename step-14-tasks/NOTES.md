@@ -161,7 +161,7 @@ All screenshots are valid PNG files saved in `step-14-tasks/`:
 - **No native Tasks negotiation observed in manual Claude/ChatGPT sessions:** Although Anthropic announced Tasks GA on November 24, 2026, the tested Claude connector session did not negotiate `io.modelcontextprotocol/tasks` on the wire (and ChatGPT does not support SEP-2663 Tasks natively yet). If you want to verify why Claude omitted the capability, inspect inbound `_meta["io.modelcontextprotocol/clientCapabilities"]` for that request.
 - **ChatGPT screenshot viewport:** `chatgpt.png` captures the prompt and rendered widget cleanly, but any assistant summary below the widget is scrolled past the bottom edge.
 - **Stray paused manual test runs:** `claude.png` (`61f7d290-141c-47a9-9fba-05aed768c2b7`) and `chatgpt.png` (`632e8bb2-6f1f-42fb-9595-05f2c90c7c80`) were left paused at `awaiting-size-confirmation` during manual testing; they are not auto-published.
-- **Not yet recorded in `NOTES.md`:** Hours spent (left blank for you), optional `Practice:` line, Git tag `step-14-done`, and submission form update.
+- **Not yet recorded in `NOTES.md` / Git:** Optional `Practice:` line, pushing local commit `8dce940` and tag `step-14-done`, and updating the submission form.
 
 ---
 

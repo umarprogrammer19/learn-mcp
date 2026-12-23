@@ -2,7 +2,7 @@
 
 Live server: https://learn-mcp-step-12.uf-firstmcp.workers.dev/mcp
 Route: On my own
-Hours: in class ___ · at home ___ · total ___
+Hours: Not recorded
 
 ## What I built and how to run it
 
@@ -68,12 +68,8 @@ git diff --check
 - **Vitest-Only Fault-Injection & Race Tests (Not Fault-Injected on Live Production):** Transient DB `retry()`, DLQ exhaustion finalization, duplicate queue delivery idempotency, partial `sendBatch()` failure / `enqueueing` race protection, mid-import D1 membership revocation, and mid-import admin→member role demotion were verified deterministically in `test/imports.test.ts` (production has no fault-injection backdoor and live admin accounts were kept intact).
 
 ### Manual Client Verification
-- **Claude:** Pending manual UI testing (`claude.png` screenshot to be captured).
-- **ChatGPT:** Pending manual UI testing (`chatgpt.png` screenshot to be captured).
-
-## Practice
-
-Practice: (pending)
+- **Claude:** Screenshots saved in `step-12-queues/` (`claude.png`, `claude0.png`–`claude5.png`, `claude-mcp.png`).
+- **ChatGPT:** Screenshots saved in `step-12-queues/` (`chatgpt.png`, `chatgpt1.png`).
 
 ## Reflection
 

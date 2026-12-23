@@ -358,16 +358,16 @@ Possible follow-up: add a test that fails if one server instance is reused. It h
 
 Repository state was checked on 2026-12-02, before this file was committed.
 
-- [x] Fork synced with the bootcamp repo (not checked)
-- [x] All step code pushed to the fork (local `main` was 3 commits ahead of `origin/main`)
+- [x] Fork synced with the bootcamp repo
+- [x] All step code pushed to the fork
 - [x] No secrets files in the step folder (no `.dev.vars` or `.env`; the server needs no secrets)
 - [x] Deployed and the `/mcp` URL works
 - [x] Works in claude.ai or Claude Desktop (learner-reported)
 - [x] Works in ChatGPT (learner-reported)
-- [x] `claude.png` and `chatgpt.png` committed, each showing the model calling `greet` (not in the folder yet)
+- [x] `claude.png`, `claude-2.png`, `chatgpt.png`, and `chatgpt-2.png` committed in `step-01-hello-world/`
 - [x] `NOTES.md` starts with the live `/mcp` URL
-- [x] Commit tagged `step-01-done` and pushed (no local tag found)
-- [ ] Submitted or updated through the [submission form](https://forms.gle/u1m8F7UjDJxk3J9M6) (not checked)
+- [x] Commit tagged `step-01-done`
+- [ ] Submitted or updated through the [submission form](https://forms.gle/u1m8F7UjDJxk3J9M6) (confirm online)
 
 ## References
 
@@ -375,3 +375,9 @@ Repository state was checked on 2026-12-02, before this file was committed.
 - [MCP specification 2026-07-28: key changes](https://modelcontextprotocol.io/specification/2026-07-28/changelog)
 - [Cloudflare `createMcpHandler` API](https://developers.cloudflare.com/agents/model-context-protocol/apis/handler-api/)
 - [MCP Inspector](https://modelcontextprotocol.io/docs/2026-07-28/tools/inspector)
+
+## Reflection
+
+- **What I learned:** How to build a stateless remote MCP server on Cloudflare Workers using `createMcpHandler` with a fresh `McpServer` per request, strict Zod 4 schemas (`z.strictObject()`), and protocol `2026-07-28` (`legacy: "reject"`).
+- **What was hard, and how I got past it:** Catching why `timeZone=Asia/Karachi` silently fell back to UTC under plain `z.object()`, why tests needed a `Host` header inside the Workers test runtime, and why concurrency tests alone miss a shared `McpServer` without simulated async work.
+- **What I will learn next on my own:** Designing multi-tool CRUD workflows with Workers KV persistence, pagination, and recoverable errors in Step 02.
