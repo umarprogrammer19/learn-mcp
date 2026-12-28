@@ -14,7 +14,7 @@ on:
 # Required repository/environment secrets (never commit values):
 #   - CLOUDFLARE_API_TOKEN (scoped to second-account)
 #   - CLOUDFLARE_ACCOUNT_ID (second-account ID)
-#   - ANTHROPIC_API_KEY (eval-dedicated workspace key, staging environment)
+#   - GEMINI_API_KEY (eval-dedicated Google Gemini API key, staging environment)
 #   - MCP_EVAL_BEARER_TOKEN (staging test-user OAuth access token, staging environment)
 #
 # OAuth token lifecycle note (manual rotation required):
@@ -229,11 +229,11 @@ jobs:
 
       - name: Verify required eval gate secrets are present
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           MCP_EVAL_BEARER_TOKEN: ${{ secrets.MCP_EVAL_BEARER_TOKEN }}
         run: |
-          if [ -z "$ANTHROPIC_API_KEY" ]; then
-            echo "::error::ANTHROPIC_API_KEY is required for the staging eval gate."
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::error::GEMINI_API_KEY is required for the staging eval gate."
             exit 1
           fi
           if [ -z "$MCP_EVAL_BEARER_TOKEN" ]; then
@@ -243,7 +243,8 @@ jobs:
 
       - name: Run 30-prompt eval gate against live staging MCP server
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
           MCP_EVAL_BEARER_TOKEN: ${{ secrets.MCP_EVAL_BEARER_TOKEN }}
           EVAL_MIN_PASS_RATE: ${{ vars.EVAL_MIN_PASS_RATE || '1.0' }}
         run: npm run evals -- --mcp-url https://learn-mcp-step-18-staging.fde-hackathon-second.workers.dev/mcp

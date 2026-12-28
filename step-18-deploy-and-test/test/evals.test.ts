@@ -4,7 +4,7 @@ import { TOOL_SCOPES } from "../src/security";
 import { WIDGET_URIS } from "../src/widgets";
 import { EVENTS_RECENT_RESOURCE_URI } from "../src/events";
 // @ts-expect-error scripts/evals.mjs is plain ESM without a declaration file.
-import { fetchLiveMcpToolCatalog, parseCliArgs, parseMcpJsonOrSse, resolveMinimumPassThreshold } from "../scripts/evals.mjs";
+import { DEFAULT_GEMINI_MODEL, fetchLiveMcpToolCatalog, parseCliArgs, parseMcpJsonOrSse, resolveMinimumPassThreshold, runModelChoiceEval } from "../scripts/evals.mjs";
 
 const ALLOWED_RESOURCES = new Set<string>([
   ...Object.values(WIDGET_URIS),
@@ -252,5 +252,102 @@ describe("Step 18 hardening: eval gate SSE, pagination, and threshold safeguards
         async () => JSON.stringify({ modelEvaluation: { passed: "bad" } }),
       ),
     ).rejects.toThrow(/between 1 and 30/);
+  });
+
+  it("evaluates Stage 3 using Gemini API with gemini-3.5-flash-lite default, header auth, and secret redaction", async () => {
+    expect(DEFAULT_GEMINI_MODEL).toBe("gemini-3.5-flash-lite");
+
+    const seen: Array<{ url: string; apiKeyHeader: string | null; body: Record<string, unknown> }> = [];
+    const fakeKey = "synthetic-gemini-key-not-real";
+    const responses = [
+      new Response(
+        JSON.stringify({
+          candidates: [
+            { content: { parts: [{ functionCall: { name: "list_orders", args: { limit: 10 } } }] } },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+      new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: "Which month?" }] } }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+      new Response(
+        JSON.stringify({
+          candidates: [
+            { content: { parts: [{ functionCall: { name: "wrong_tool", args: {} } }] } },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+      new Response("upstream error", { status: 500 }),
+    ];
+
+    let idx = 0;
+    const geminiFetcher: typeof fetch = async (input, init) => {
+      const headers = init?.headers as Record<string, string>;
+      seen.push({
+        url: String(input),
+        apiKeyHeader: headers["x-goog-api-key"] ?? null,
+        body: JSON.parse(String(init?.body)),
+      });
+      return responses[idx++];
+    };
+
+    const evalOut = await runModelChoiceEval(
+      [
+        { id: "eval-01", prompt: "List latest orders", expectedTools: ["list_orders"], requiresClarification: false },
+        { id: "eval-02", prompt: "Show sales", expectedTools: ["get_sales_summary"], requiresClarification: true },
+        { id: "eval-03", prompt: "Top products", expectedTools: ["get_sales_summary"], requiresClarification: false },
+        { id: "eval-04", prompt: "Company settings", expectedTools: ["get_company_settings"], requiresClarification: false },
+      ],
+      fakeKey,
+      [
+        {
+          name: "list_orders",
+          description: "List tenant orders",
+          input_schema: { type: "object", properties: { limit: { type: "integer" } } },
+        },
+      ],
+      "https://learn-mcp-step-18-staging.fde-hackathon-second.workers.dev/mcp",
+      { fetcher: geminiFetcher },
+    );
+
+    expect(evalOut.provider).toBe("gemini");
+    expect(evalOut.model).toBe("gemini-3.5-flash-lite");
+    expect(evalOut.passed).toBe(2);
+    expect(evalOut.total).toBe(4);
+    expect(evalOut.results.map((r: { status: string }) => r.status)).toEqual(["PASS", "PASS", "FAIL", "FAIL"]);
+    expect(evalOut.results[3].reason).toBe("Gemini HTTP 500");
+
+    for (const req of seen) {
+      expect(req.url).toBe(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+      );
+      expect(req.url.includes(fakeKey)).toBe(false);
+      expect(req.apiKeyHeader).toBe(fakeKey);
+      const tools = req.body.tools as Array<{ functionDeclarations: Array<{ name: string; parametersJsonSchema: unknown }> }>;
+      expect(tools[0].functionDeclarations[0].name).toBe("list_orders");
+      expect(tools[0].functionDeclarations[0].parametersJsonSchema).toEqual({
+        type: "object",
+        properties: { limit: { type: "integer" } },
+      });
+    }
+
+    // Thrown errors containing the API key must be redacted
+    const errorOut = await runModelChoiceEval(
+      [{ id: "eval-05", prompt: "List orders", expectedTools: ["list_orders"], requiresClarification: false }],
+      fakeKey,
+      [{ name: "list_orders", description: "List orders", input_schema: { type: "object" } }],
+      "https://learn-mcp-step-18-staging.fde-hackathon-second.workers.dev/mcp",
+      {
+        fetcher: async () => {
+          throw new Error(`network failure leaking ${fakeKey}`);
+        },
+      },
+    );
+    expect(errorOut.results[0].status).toBe("FAIL");
+    expect(errorOut.results[0].reason.includes(fakeKey)).toBe(false);
+    expect(errorOut.results[0].reason).toContain("[REDACTED]");
   });
 });

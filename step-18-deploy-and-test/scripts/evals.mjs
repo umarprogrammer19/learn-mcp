@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const MAX_TOOL_LIST_PAGES = 50;
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 const ROOT = resolve(import.meta.dirname ?? ".", "..");
 const PROMPTS_PATH = resolve(ROOT, "evals/prompts.json");
 const RESULTS_JSON_PATH = resolve(ROOT, "evals/latest-results.json");
@@ -397,35 +398,63 @@ export async function resolveMinimumPassThreshold(args, totalPrompts, readText =
   );
 }
 
-async function runModelChoiceEval(prompts, apiKey, toolCatalog, mcpUrl) {
-  const model = process.env.ANTHROPIC_EVAL_MODEL ?? "claude-haiku-4-5-20251001";
+function redactSecret(text, secret) {
+  if (!secret || typeof text !== "string") return text;
+  return text.split(secret).join("[REDACTED]");
+}
+
+export async function runModelChoiceEval(
+  prompts,
+  apiKey,
+  toolCatalog,
+  mcpUrl,
+  options = {},
+) {
+  const model = (options.model ?? process.env.GEMINI_MODEL)?.trim() || DEFAULT_GEMINI_MODEL;
+  const fetcher = options.fetcher ?? fetch;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const functionDeclarations = toolCatalog.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    parametersJsonSchema: tool.input_schema,
+  }));
+
   const results = [];
   for (const item of prompts) {
     try {
-      const res = await fetch("https://api.anthropic.com/v1/messages", {
+      const res = await fetcher(endpoint, {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          "x-api-key": apiKey,
-          "anthropic-version": "2023-06-01",
+          "x-goog-api-key": apiKey,
         },
         body: JSON.stringify({
-          model,
-          max_tokens: 512,
-          system:
-            "You are evaluating MCP tool selection. Choose the single most appropriate tool and arguments for the user request, or ask for clarification when required arguments are missing.",
-          tools: toolCatalog,
-          messages: [{ role: "user", content: item.prompt }],
+          systemInstruction: {
+            parts: [
+              {
+                text: "You are evaluating MCP tool selection. Choose the single most appropriate tool and arguments for the user request, or ask for clarification when required arguments are missing.",
+              },
+            ],
+          },
+          tools: [{ functionDeclarations }],
+          contents: [{ role: "user", parts: [{ text: item.prompt }] }],
+          generationConfig: {
+            maxOutputTokens: 512,
+            temperature: 0,
+          },
         }),
       });
       if (!res.ok) {
-        results.push({ id: item.id, status: "FAIL", reason: `Anthropic HTTP ${res.status}` });
+        results.push({ id: item.id, status: "FAIL", reason: `Gemini HTTP ${res.status}` });
         continue;
       }
       const data = await res.json();
-      const blocks = Array.isArray(data.content) ? data.content : [];
-      const toolUses = blocks.filter((b) => b.type === "tool_use");
-      const chosen = toolUses[0]?.name ?? null;
+      const candidates = Array.isArray(data?.candidates) ? data.candidates : [];
+      const parts = Array.isArray(candidates[0]?.content?.parts) ? candidates[0].content.parts : [];
+      const functionCalls = parts.filter(
+        (part) => part?.functionCall && typeof part.functionCall.name === "string",
+      );
+      const chosen = functionCalls[0]?.functionCall?.name ?? null;
       const toolMatch = item.requiresClarification
         ? chosen === null || item.expectedTools.includes(chosen)
         : chosen !== null && item.expectedTools.includes(chosen);
@@ -438,15 +467,17 @@ async function runModelChoiceEval(prompts, apiKey, toolCatalog, mcpUrl) {
           : `Expected ${item.expectedTools.join("|")}, got ${chosen ?? "none"}`,
       });
     } catch (err) {
+      const rawMessage = err instanceof Error ? err.message : "Model request failed";
       results.push({
         id: item.id,
         status: "FAIL",
-        reason: err instanceof Error ? err.message : "Model request failed",
+        reason: redactSecret(rawMessage, apiKey),
       });
     }
   }
   return {
     status: "RAN",
+    provider: "gemini",
     model,
     toolSource: mcpUrl,
     toolCount: toolCatalog.length,
@@ -479,7 +510,7 @@ async function main() {
   console.log(`[PASS] Stage 2 — Deterministic tool/argument/widget checks: ${detPassed}/${deterministic.length} passed.`);
 
   // Stage 3: Live staging model evaluation gate (skipped strictly on --validate-only or missing key)
-  const apiKey = process.env.ANTHROPIC_API_KEY?.trim();
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
   const bearerToken = process.env.MCP_EVAL_BEARER_TOKEN?.trim();
   const threshold = await resolveMinimumPassThreshold(args, prompts.length);
   let modelEvaluation;
@@ -499,7 +530,7 @@ async function main() {
   } else if (!apiKey) {
     modelEvaluation = {
       status: "SKIPPED",
-      reason: "ANTHROPIC_API_KEY is not set in environment/.dev.vars; run manual pass in evals/manual-results.md or provide ANTHROPIC_API_KEY + staging MCP credentials.",
+      reason: "GEMINI_API_KEY is not set in environment/.dev.vars; run manual pass in evals/manual-results.md or provide GEMINI_API_KEY + staging MCP credentials.",
       passed: 0,
       total: prompts.length,
       requiredToPass: threshold.required,
@@ -550,7 +581,7 @@ async function main() {
     `- **Generated:** ${report.generatedAt}`,
     `- **Stage 1 (Dataset validation):** PASS (${prompts.length}/30 prompts)`,
     `- **Stage 2 (Deterministic tool/argument/widget checks):** ${report.deterministicChecks.status} (${detPassed}/${deterministic.length})`,
-    `- **Stage 3 (Claude API model evaluation):** ${modelEvaluation.status}${modelEvaluation.status === "RAN" ? ` (${modelEvaluation.passed}/${modelEvaluation.total}, required >= ${modelEvaluation.requiredToPass}, gate ${modelEvaluation.gatePassed ? "PASS" : "FAIL"})` : ` — ${modelEvaluation.reason}`}`,
+    `- **Stage 3 (Gemini API model evaluation):** ${modelEvaluation.status}${modelEvaluation.status === "RAN" ? ` (${modelEvaluation.model}: ${modelEvaluation.passed}/${modelEvaluation.total}, required >= ${modelEvaluation.requiredToPass}, gate ${modelEvaluation.gatePassed ? "PASS" : "FAIL"})` : ` — ${modelEvaluation.reason}`}`,
     "- **Stage 4 (Manual Claude & ChatGPT pass):** PENDING (`evals/manual-results.md`)",
     "",
     "| ID | Category | Expected Tool(s) | Expected Widget | Deterministic |",
@@ -569,7 +600,7 @@ async function main() {
   }
 }
 
-export { parseCliArgs };
+export { DEFAULT_GEMINI_MODEL, parseCliArgs };
 
 const isEntrypoint =
   Boolean(process.argv?.[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;

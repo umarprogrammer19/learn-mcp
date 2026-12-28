@@ -14,7 +14,7 @@
 
 ## What this does not prove
 - **Not yet executed:** Live staging OAuth/admin/cross-tenant verification (blocked on manual Step 04 push + Render `STEP_18_STAGING` redeploy).
-- **Not yet executed:** Live Stage 3 Anthropic API eval gate against staging `tools/list`.
+- **Not yet executed:** Live Stage 3 Gemini API eval gate (`gemini-3.5-flash-lite`) against staging `tools/list`.
 - **Not yet executed:** Level 3 browser verification, Level 4 oracle execution, and manual cross-client checks in `claude.ai`, Claude Desktop, and ChatGPT.
 - **Not yet executed:** Production Worker deployment, production `policy_passages` seeding (currently `0` rows on `step-18` / `step-18-enterprise`), and practice rollback.
 - **Environment limits:** Staging uses `EMBEDDING_MODE=deterministic` rather than live Workers AI `bge-m3` embeddings; load/scale performance under real paying-customer traffic is not tested.

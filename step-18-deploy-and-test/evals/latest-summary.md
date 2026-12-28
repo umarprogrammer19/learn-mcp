@@ -1,9 +1,9 @@
 # Step 18 Eval Results Summary
 
-- **Generated:** 2026-12-28T18:01:57.064Z
+- **Generated:** 2026-12-28T18:30:49.281Z
 - **Stage 1 (Dataset validation):** PASS (30/30 prompts)
 - **Stage 2 (Deterministic tool/argument/widget checks):** PASS (30/30)
-- **Stage 3 (Claude API model evaluation):** SKIPPED — --validate-only requested; live Stage 3 model evaluation skipped.
+- **Stage 3 (Gemini API model evaluation):** SKIPPED — --validate-only requested; live Stage 3 model evaluation skipped.
 - **Stage 4 (Manual Claude & ChatGPT pass):** PENDING (`evals/manual-results.md`)
 
 | ID | Category | Expected Tool(s) | Expected Widget | Deterministic |

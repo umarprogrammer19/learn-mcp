@@ -151,7 +151,7 @@ Instead, CI must build mode-specific outputs from the **exact same commit SHA** 
    - Runs `cf deploy --mode staging --prebuilt`
    - Runs automated smoke test against staging `/mcp`
 3. **`eval-staging` job (`needs: deploy-staging`):**
-   - Runs the **upgraded live staging eval** (see Section 8 below) against staging `/mcp` (when `ANTHROPIC_API_KEY` CI secret is configured in a dedicated eval workspace)
+   - Runs the **upgraded live staging eval** (see Section 8 below) against staging `/mcp` (requiring `GEMINI_API_KEY` CI secret and `GEMINI_MODEL`, defaulting to `gemini-3.5-flash-lite`)
    - Fails and blocks production if pass rate drops below baseline
 4. **`deploy-production` job (`needs: eval-staging`, `environment: production`):**
    - Requires manual human reviewer approval in GitHub Environments
@@ -202,7 +202,7 @@ Instead, CI must build mode-specific outputs from the **exact same commit SHA** 
 - Zero secrets in Git, `cloudflare.config.ts`, `plan.md`, `NOTES.md`, or CI logs.
 - Least-privilege per-environment secrets; rotate using the procedure in `SECURITY.md`.
 - Preserve `redactQueryString: true` in Workers observability and `redactSecrets` / `sanitizeAuditMetadata` in `src/observability.ts`.
-- Dedicated eval-only `ANTHROPIC_API_KEY` workspace key in GitHub Secrets (never a personal or live-product key).
+- Dedicated eval-only `GEMINI_API_KEY` key in GitHub Secrets with `GEMINI_MODEL` defaulting to `gemini-3.5-flash-lite` (never a personal or live-product key).
 
 ---
 
