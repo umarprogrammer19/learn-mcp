@@ -1,0 +1,12 @@
+BETTER_AUTH_URL=http://localhost:8787
+BETTER_AUTH_SECRET=your-secure-secret-here
+REQUEST_STATE_SECRET=replace-with-a-fresh-32-byte-base64url-secret
+MIGRATION_SECRET=your-migration-secret-here
+ENVIRONMENT=development
+EMBEDDING_MODE=deterministic
+WORKERS_AI_API_TOKEN=replace-with-workers-ai-token
+CLOUDFLARE_ACCOUNT_ID=replace-with-cloudflare-account-id
+CIMD_RELAY_HMAC_SECRET=replace-with-a-fresh-32-byte-base64url-secret
+RELAY_NONCE_STORE_SECRET=replace-with-a-fresh-32-byte-base64url-secret
+DATABASE_URL=postgresql://user:password@ep-example.region.aws.neon.tech/neondb?sslmode=require
+ENTERPRISE_DATABASE_URL=postgresql://user:password@ep-enterprise.region.aws.neon.tech/neondb?sslmode=require

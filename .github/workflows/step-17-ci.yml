@@ -1,0 +1,49 @@
+name: Step 17 CI
+
+on:
+  push:
+    paths:
+      - "step-17-testing-and-observability/**"
+      - ".github/workflows/step-17-ci.yml"
+  pull_request:
+    paths:
+      - "step-17-testing-and-observability/**"
+      - ".github/workflows/step-17-ci.yml"
+
+jobs:
+  verify-step-17:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: step-17-testing-and-observability
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: step-17-testing-and-observability/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Enforce architecture boundaries
+        run: npm run check:architecture
+
+      - name: Run architecture checker tests
+        run: npm run test:arch
+
+      - name: Typecheck Worker and widgets
+        run: npm run typecheck
+
+      - name: Build widgets and Worker bundle
+        run: npm run build
+
+      - name: Run Workers runtime and isolation tests
+        run: npm test
+
+      - name: Validate 30-prompt eval dataset
+        run: npm run evals -- --validate-only
