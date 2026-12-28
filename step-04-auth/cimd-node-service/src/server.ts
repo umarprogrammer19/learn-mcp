@@ -19,8 +19,8 @@ import { verifyRequest } from "./protocol.js";
 
 const PRODUCTION_FETCH_PATH = "/v1/fetch";
 const NONPRODUCTION_FETCH_PATH = "/v1/nonproduction/fetch";
-const STEP_FETCH_PATH_PATTERN = /^\/v1\/step-(0[5-9]|1\d|2[0-2])\/fetch$/;
-const STEP_KDF_PATH_PATTERN = /^\/v1\/step-(0[5-9]|1\d|2[0-2])\/kdf\/(hash|verify)$/;
+const STEP_FETCH_PATH_PATTERN = /^\/v1\/step-((0[5-9]|1\d|2[0-2])|18-staging)\/fetch$/;
+const STEP_KDF_PATH_PATTERN = /^\/v1\/step-((0[5-9]|1\d|2[0-2])|18-staging)\/kdf\/(hash|verify)$/;
 const KDF_REQUEST_BODY_LIMIT = 4 * 1024;
 const KDF_RATE_LIMIT_MAX_REQUESTS = 60;
 const KDF_RATE_LIMIT_WINDOW_MS = 60_000;
@@ -769,6 +769,52 @@ export function resolveRuntimeConfig(env: Record<string, string | undefined>): {
         },
       );
     }
+  }
+
+  const step18StagingVars = [
+    env.CIMD_RELAY_HMAC_SECRET_STEP_18_STAGING,
+    env.CIMD_RELAY_NONCE_URL_STEP_18_STAGING,
+    env.CIMD_RELAY_NONCE_SECRET_STEP_18_STAGING,
+  ];
+  if (step18StagingVars.some((value) => value !== undefined && value !== "")) {
+    if (!step18StagingVars.every((value) => value !== undefined && value !== "")) {
+      throw new Error(
+        "Step 18 staging relay route requires CIMD_RELAY_HMAC_SECRET_STEP_18_STAGING, CIMD_RELAY_NONCE_URL_STEP_18_STAGING, and CIMD_RELAY_NONCE_SECRET_STEP_18_STAGING",
+      );
+    }
+    routes.push({
+      path: "/v1/step-18-staging/fetch",
+      hmacSecret: step18StagingVars[0]!,
+      nonceEndpoint: step18StagingVars[1]!,
+      nonceSecret: step18StagingVars[2]!,
+    });
+  }
+
+  const step18StagingKdfSecret = env.PASSWORD_KDF_HMAC_SECRET_STEP_18_STAGING;
+  if (step18StagingKdfSecret !== undefined && step18StagingKdfSecret !== "") {
+    const nonceUrl = env.CIMD_RELAY_NONCE_URL_STEP_18_STAGING;
+    const nonceSecret = env.CIMD_RELAY_NONCE_SECRET_STEP_18_STAGING;
+    if (!nonceUrl || !nonceSecret) {
+      throw new Error(
+        "Step 18 staging KDF routes require PASSWORD_KDF_HMAC_SECRET_STEP_18_STAGING, CIMD_RELAY_NONCE_URL_STEP_18_STAGING, and CIMD_RELAY_NONCE_SECRET_STEP_18_STAGING",
+      );
+    }
+    routes.push(
+      {
+        path: "/v1/step-18-staging/kdf/hash",
+        kind: "kdf-hash",
+        hmacSecret: step18StagingKdfSecret,
+        nonceEndpoint: nonceUrl,
+        nonceSecret,
+      },
+      {
+        path: "/v1/step-18-staging/kdf/verify",
+        kind: "kdf-verify",
+        hmacSecret: step18StagingKdfSecret,
+        nonceEndpoint: nonceUrl,
+        nonceSecret,
+      },
+    );
   }
 
   if (routes.length === 0) {

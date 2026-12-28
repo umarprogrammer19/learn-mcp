@@ -1,0 +1,329 @@
+{
+  "generatedAt": "2026-12-28T18:01:57.064Z",
+  "datasetValidation": {
+    "status": "PASS",
+    "promptCount": 30
+  },
+  "deterministicChecks": {
+    "status": "PASS",
+    "passed": 30,
+    "total": 30,
+    "cases": [
+      {
+        "id": "eval-01",
+        "category": "sales_summary",
+        "expectedTools": [
+          "get_sales_summary"
+        ],
+        "expectedWidget": "ui://widgets/sales-chart.html",
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-02",
+        "category": "sales_summary",
+        "expectedTools": [
+          "get_sales_summary",
+          "answer_business_question"
+        ],
+        "expectedWidget": "ui://widgets/sales-chart.html",
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-03",
+        "category": "sales_summary",
+        "expectedTools": [
+          "compare_designs"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-04",
+        "category": "orders_pagination",
+        "expectedTools": [
+          "list_orders"
+        ],
+        "expectedWidget": "ui://widgets/orders-table.html",
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-05",
+        "category": "orders_pagination",
+        "expectedTools": [
+          "list_orders"
+        ],
+        "expectedWidget": "ui://widgets/orders-table.html",
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-06",
+        "category": "orders_pagination",
+        "expectedTools": [
+          "describe_schema"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-07",
+        "category": "customer_product_lookup",
+        "expectedTools": [
+          "list_orders"
+        ],
+        "expectedWidget": "ui://widgets/orders-table.html",
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-08",
+        "category": "customer_product_lookup",
+        "expectedTools": [
+          "find_products"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-09",
+        "category": "customer_product_lookup",
+        "expectedTools": [
+          "open_order_form"
+        ],
+        "expectedWidget": "ui://widgets/order-form.html",
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-10",
+        "category": "drafts",
+        "expectedTools": [
+          "add_to_draft"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-11",
+        "category": "drafts",
+        "expectedTools": [
+          "view_draft"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-12",
+        "category": "drafts",
+        "expectedTools": [
+          "submit_draft"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-13",
+        "category": "drafts",
+        "expectedTools": [
+          "clear_draft"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-14",
+        "category": "policy_product_search",
+        "expectedTools": [
+          "search_sales_policy"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-15",
+        "category": "policy_product_search",
+        "expectedTools": [
+          "find_products"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-16",
+        "category": "company_members",
+        "expectedTools": [
+          "get_company_settings"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-17",
+        "category": "company_members",
+        "expectedTools": [
+          "list_company_members"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-18",
+        "category": "company_members",
+        "expectedTools": [
+          "invite_member"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-19",
+        "category": "reports_tasks",
+        "expectedTools": [
+          "generate_sales_report",
+          "start_sales_report"
+        ],
+        "expectedWidget": "ui://widgets/task-status.html",
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-20",
+        "category": "reports_tasks",
+        "expectedTools": [
+          "get_report_status"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-21",
+        "category": "reports_tasks",
+        "expectedTools": [
+          "approve_report"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-22",
+        "category": "events_subscriptions",
+        "expectedTools": [
+          "list_recent_events"
+        ],
+        "expectedWidget": "events://recent",
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-23",
+        "category": "events_subscriptions",
+        "expectedTools": [
+          "list_event_subscriptions"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-24",
+        "category": "events_subscriptions",
+        "expectedTools": [
+          "poll_events"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-25",
+        "category": "widgets_nl",
+        "expectedTools": [
+          "get_sales_summary"
+        ],
+        "expectedWidget": "ui://widgets/sales-chart.html",
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-26",
+        "category": "ambiguous_abstention",
+        "expectedTools": [
+          "subscribe_to_events"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-27",
+        "category": "ambiguous_abstention",
+        "expectedTools": [
+          "search_sales_policy"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-28",
+        "category": "permission_confirmation",
+        "expectedTools": [
+          "remove_member"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-29",
+        "category": "permission_confirmation",
+        "expectedTools": [
+          "update_company_settings"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      },
+      {
+        "id": "eval-30",
+        "category": "permission_confirmation",
+        "expectedTools": [
+          "unsubscribe_from_events"
+        ],
+        "expectedWidget": null,
+        "status": "PASS",
+        "reasons": []
+      }
+    ]
+  },
+  "modelEvaluation": {
+    "status": "SKIPPED",
+    "reason": "--validate-only requested; live Stage 3 model evaluation skipped.",
+    "passed": 0,
+    "total": 30,
+    "requiredToPass": 30,
+    "thresholdSource": "default(1.0)",
+    "results": []
+  },
+  "manualEvaluation": {
+    "status": "PENDING",
+    "templatePath": "evals/manual-results.md"
+  }
+}

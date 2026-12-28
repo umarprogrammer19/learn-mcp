@@ -1,0 +1,19 @@
+# Worker runtime secrets (distinct per environment; never commit real values)
+BETTER_AUTH_SECRET=replace-with-a-fresh-32-byte-base64url-secret
+REQUEST_STATE_SECRET=replace-with-a-fresh-32-byte-base64url-secret
+MIGRATION_SECRET=replace-with-a-fresh-32-byte-base64url-secret
+CIMD_RELAY_HMAC_SECRET=replace-with-a-fresh-32-byte-base64url-secret
+RELAY_NONCE_STORE_SECRET=replace-with-a-fresh-32-byte-base64url-secret
+PASSWORD_KDF_HMAC_SECRET=replace-with-a-fresh-32-byte-base64url-secret
+SHARED_DATABASE_URL=postgresql://mcp_connector:password@ep-shared-pooler.region.aws.neon.tech/neondb?sslmode=require
+ENTERPRISE_DATABASE_URL=postgresql://mcp_connector:password@ep-enterprise-pooler.region.aws.neon.tech/neondb?sslmode=require
+
+# Local dev / migration / seeding variables
+ENVIRONMENT=development
+BETTER_AUTH_URL=http://localhost:8787
+CIMD_RELAY_URL=https://step-04-cimd-node-relay.onrender.com/v1/nonproduction/fetch
+PASSWORD_KDF_URL=https://step-04-cimd-node-relay.onrender.com/v1/step-18-staging/kdf
+DATABASE_URL=postgresql://owner:password@ep-shared.region.aws.neon.tech/neondb?sslmode=require
+EMBEDDING_MODE=deterministic
+WORKERS_AI_API_TOKEN=replace-with-workers-ai-token
+CLOUDFLARE_ACCOUNT_ID=replace-with-cloudflare-account-id

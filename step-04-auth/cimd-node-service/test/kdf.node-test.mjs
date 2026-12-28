@@ -217,3 +217,146 @@ test("KDF fails closed with 503 when D1 nonce store is unavailable", async () =>
   );
   assert.equal(res.status, 503);
 });
+
+test("Step 18 staging routes require complete env vars and preserve existing step routes", () => {
+  assert.throws(
+    () =>
+      resolveRuntimeConfig({
+        CIMD_RELAY_HMAC_SECRET_STEP_18_STAGING: freshSecret(),
+        CIMD_RELAY_NONCE_URL_STEP_18_STAGING:
+          "https://learn-mcp-step-18-staging.fde-hackathon-second.workers.dev/internal/nonproduction/relay-nonce",
+      }),
+    /Step 18 staging relay route requires/,
+  );
+
+  assert.throws(
+    () =>
+      resolveRuntimeConfig({
+        CIMD_RELAY_HMAC_SECRET_STEP_17: freshSecret(),
+        CIMD_RELAY_NONCE_URL_STEP_17:
+          "https://learn-mcp-step-17.fde-hackathon-second.workers.dev/internal/production/relay-nonce",
+        CIMD_RELAY_NONCE_SECRET_STEP_17: freshSecret(),
+        PASSWORD_KDF_HMAC_SECRET_STEP_18_STAGING: freshSecret(),
+      }),
+    /Step 18 staging KDF routes require/,
+  );
+
+  const cfg = resolveRuntimeConfig({
+    CIMD_RELAY_HMAC_SECRET_STEP_17: freshSecret(),
+    CIMD_RELAY_NONCE_URL_STEP_17:
+      "https://learn-mcp-step-17.fde-hackathon-second.workers.dev/internal/production/relay-nonce",
+    CIMD_RELAY_NONCE_SECRET_STEP_17: freshSecret(),
+    PASSWORD_KDF_HMAC_SECRET_STEP_17: freshSecret(),
+    CIMD_RELAY_HMAC_SECRET_STEP_18_STAGING: freshSecret(),
+    CIMD_RELAY_NONCE_URL_STEP_18_STAGING:
+      "https://learn-mcp-step-18-staging.fde-hackathon-second.workers.dev/internal/nonproduction/relay-nonce",
+    CIMD_RELAY_NONCE_SECRET_STEP_18_STAGING: freshSecret(),
+    PASSWORD_KDF_HMAC_SECRET_STEP_18_STAGING: freshSecret(),
+  });
+
+  assert.deepEqual(
+    cfg.routes.map((r) => r.path).sort(),
+    [
+      "/v1/step-17/fetch",
+      "/v1/step-17/kdf/hash",
+      "/v1/step-17/kdf/verify",
+      "/v1/step-18-staging/fetch",
+      "/v1/step-18-staging/kdf/hash",
+      "/v1/step-18-staging/kdf/verify",
+    ],
+  );
+});
+
+test("Step 18 staging fetch and KDF routes enforce HMAC, replay protection, and valid execution", async () => {
+  const fetchSecret = freshSecret();
+  const kdfSecret = freshSecret();
+  const nonceSecret = freshSecret();
+  const seen = new Set();
+  const handler = createCimdServiceHandler({
+    fetchResource: async () =>
+      new Response(JSON.stringify({ client_id: "https://claude.ai/oauth/mcp-oauth-client-metadata" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    routes: [
+      {
+        path: "/v1/step-18-staging/fetch",
+        hmacSecret: fetchSecret,
+        nonceEndpoint: "http://127.0.0.1:8787/internal/nonproduction/relay-nonce",
+        nonceSecret,
+        nonceFetcher: createMemoryNonceFetcher(seen),
+      },
+      {
+        path: "/v1/step-18-staging/kdf/hash",
+        kind: "kdf-hash",
+        hmacSecret: kdfSecret,
+        nonceEndpoint: "http://127.0.0.1:8787/internal/nonproduction/relay-nonce",
+        nonceSecret,
+        nonceFetcher: createMemoryNonceFetcher(seen),
+      },
+      {
+        path: "/v1/step-18-staging/kdf/verify",
+        kind: "kdf-verify",
+        hmacSecret: kdfSecret,
+        nonceEndpoint: "http://127.0.0.1:8787/internal/nonproduction/relay-nonce",
+        nonceSecret,
+        nonceFetcher: createMemoryNonceFetcher(seen),
+      },
+    ],
+  });
+
+  // Valid fetch
+  const fetchBody = JSON.stringify({
+    url: "https://claude.ai/oauth/mcp-oauth-client-metadata",
+    method: "GET",
+    headers: { accept: "application/json" },
+  });
+  const fetchHeaders = signHeaders(fetchSecret, "POST", "/v1/step-18-staging/fetch", fetchBody);
+  const fetchRes = await invokeHandler(handler, "/v1/step-18-staging/fetch", fetchHeaders, fetchBody);
+  assert.equal(fetchRes.status, 200);
+
+  // Duplicate nonce on fetch rejected (401)
+  const fetchReplay = await invokeHandler(handler, "/v1/step-18-staging/fetch", fetchHeaders, fetchBody);
+  assert.equal(fetchReplay.status, 401);
+
+  // Invalid HMAC on fetch rejected (401)
+  const fetchBad = await invokeHandler(
+    handler,
+    "/v1/step-18-staging/fetch",
+    signHeaders(freshSecret(), "POST", "/v1/step-18-staging/fetch", fetchBody),
+    fetchBody,
+  );
+  assert.equal(fetchBad.status, 401);
+
+  // Valid KDF hash + verify
+  const pw = "StagingRelayTestPassword#18";
+  const hashBody = JSON.stringify({ password: pw });
+  const hashHeaders = signHeaders(kdfSecret, "POST", "/v1/step-18-staging/kdf/hash", hashBody);
+  const hashRes = await invokeHandler(handler, "/v1/step-18-staging/kdf/hash", hashHeaders, hashBody);
+  assert.equal(hashRes.status, 200);
+  const { hash } = JSON.parse(hashRes.text);
+  assert.match(hash, /^[0-9a-f]{32}:[0-9a-f]{128}$/);
+
+  // Duplicate nonce on KDF rejected (401)
+  const kdfReplay = await invokeHandler(handler, "/v1/step-18-staging/kdf/hash", hashHeaders, hashBody);
+  assert.equal(kdfReplay.status, 401);
+
+  // Invalid HMAC on KDF rejected (401)
+  const kdfBad = await invokeHandler(
+    handler,
+    "/v1/step-18-staging/kdf/hash",
+    signHeaders(freshSecret(), "POST", "/v1/step-18-staging/kdf/hash", hashBody),
+    hashBody,
+  );
+  assert.equal(kdfBad.status, 401);
+
+  const verifyBody = JSON.stringify({ password: pw, hash });
+  const verifyRes = await invokeHandler(
+    handler,
+    "/v1/step-18-staging/kdf/verify",
+    signHeaders(kdfSecret, "POST", "/v1/step-18-staging/kdf/verify", verifyBody),
+    verifyBody,
+  );
+  assert.equal(verifyRes.status, 200);
+  assert.equal(JSON.parse(verifyRes.text).valid, true);
+});

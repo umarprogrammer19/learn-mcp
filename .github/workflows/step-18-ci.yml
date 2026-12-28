@@ -1,0 +1,308 @@
+name: Step 18 CI/CD
+
+on:
+  push:
+    paths:
+      - "step-18-deploy-and-test/**"
+      - ".github/workflows/step-18-ci.yml"
+  pull_request:
+    paths:
+      - "step-18-deploy-and-test/**"
+      - ".github/workflows/step-18-ci.yml"
+  workflow_dispatch:
+
+# Required repository/environment secrets (never commit values):
+#   - CLOUDFLARE_API_TOKEN (scoped to second-account)
+#   - CLOUDFLARE_ACCOUNT_ID (second-account ID)
+#   - ANTHROPIC_API_KEY (eval-dedicated workspace key, staging environment)
+#   - MCP_EVAL_BEARER_TOKEN (staging test-user OAuth access token, staging environment)
+#
+# OAuth token lifecycle note (manual rotation required):
+#   Step 18's auth server (Better Auth + @better-auth/mcp) supports authorization code
+#   + PKCE + CIMD with 15-minute JWT access tokens and has no client_credentials grant
+#   or static service-token bypass. Automated headless token minting in CI is NOT
+#   supported without adding a new auth grant or weakening auth. Before running a
+#   release eval gate:
+#     1. Sign in as a staging test user via the standard OAuth PKCE flow.
+#     2. Update the GitHub `staging` Environment secret `MCP_EVAL_BEARER_TOKEN`
+#        (via GitHub Settings -> Environments -> staging, or `gh secret set`).
+#     3. Trigger or re-run `staging-eval-gate`. Never print, log, or commit the token.
+#
+# Required GitHub Environment configuration:
+#   - staging: no required reviewer (auto-deploys on merge to main)
+#   - production: configure Required Reviewers so production deploy requires manual approval
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Enforce architecture boundaries
+        run: npm run check:architecture
+
+      - name: Run architecture checker tests
+        run: npm run test:arch
+
+      - name: Typecheck Worker and widgets
+        run: npm run typecheck
+
+      - name: Run Workers runtime and isolation tests
+        run: npm test
+
+      - name: Validate 30-prompt eval dataset
+        run: npm run evals -- --validate-only
+
+  build-staging:
+    needs: verify
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build staging widgets and Worker artifact
+        run: npm run build:staging
+
+      - name: Assert staging worker.config.json target
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const cfg = JSON.parse(fs.readFileSync('.cloudflare/output/v1/workers/default/worker.config.json', 'utf8'));
+            if (cfg.name !== 'learn-mcp-step-18-staging' || cfg.env?.ENVIRONMENT?.value !== 'staging') {
+              throw new Error('Unexpected staging build target: ' + cfg.name);
+            }
+          "
+
+      - name: Upload staging build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: step-18-staging-build-${{ github.sha }}
+          path: |
+            step-18-deploy-and-test/.cloudflare/output
+            step-18-deploy-and-test/dist/widgets
+          retention-days: 7
+
+  build-production:
+    needs: verify
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production widgets and Worker artifact (independent from staging)
+        run: npm run build:production
+
+      - name: Assert production worker.config.json target
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const cfg = JSON.parse(fs.readFileSync('.cloudflare/output/v1/workers/default/worker.config.json', 'utf8'));
+            if (cfg.name !== 'learn-mcp-step-18' || cfg.env?.ENVIRONMENT?.value !== 'production') {
+              throw new Error('Unexpected production build target: ' + cfg.name);
+            }
+          "
+
+      - name: Upload production build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: step-18-production-build-${{ github.sha }}
+          path: |
+            step-18-deploy-and-test/.cloudflare/output
+            step-18-deploy-and-test/dist/widgets
+          retention-days: 7
+
+  deploy-staging:
+    needs: build-staging
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+      url: https://learn-mcp-step-18-staging.fde-hackathon-second.workers.dev/mcp
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download staging build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: step-18-staging-build-${{ github.sha }}
+          path: step-18-deploy-and-test
+
+      - name: Assert staging worker.config.json target before deploy
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const cfg = JSON.parse(fs.readFileSync('.cloudflare/output/v1/workers/default/worker.config.json', 'utf8'));
+            if (cfg.name !== 'learn-mcp-step-18-staging' || cfg.env?.ENVIRONMENT?.value !== 'staging') {
+              throw new Error('SAFETY ABORT: refusing to deploy non-staging artifact to staging: ' + cfg.name);
+            }
+          "
+
+      - name: Deploy prebuilt staging Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npm run deploy:staging
+
+  staging-eval-gate:
+    needs: deploy-staging
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: staging
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify required eval gate secrets are present
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MCP_EVAL_BEARER_TOKEN: ${{ secrets.MCP_EVAL_BEARER_TOKEN }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error::ANTHROPIC_API_KEY is required for the staging eval gate."
+            exit 1
+          fi
+          if [ -z "$MCP_EVAL_BEARER_TOKEN" ]; then
+            echo "::error::MCP_EVAL_BEARER_TOKEN is required to fetch live staging MCP tool definitions."
+            exit 1
+          fi
+
+      - name: Run 30-prompt eval gate against live staging MCP server
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MCP_EVAL_BEARER_TOKEN: ${{ secrets.MCP_EVAL_BEARER_TOKEN }}
+          EVAL_MIN_PASS_RATE: ${{ vars.EVAL_MIN_PASS_RATE || '1.0' }}
+        run: npm run evals -- --mcp-url https://learn-mcp-step-18-staging.fde-hackathon-second.workers.dev/mcp
+
+      - name: Upload eval summary artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: step-18-staging-evals-${{ github.sha }}
+          path: |
+            step-18-deploy-and-test/evals/latest-results.json
+            step-18-deploy-and-test/evals/latest-summary.md
+          retention-days: 14
+
+  deploy-production:
+    needs: [build-production, staging-eval-gate]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # Requires GitHub Environment "production" protection rule with Required Reviewers.
+    environment:
+      name: production
+      url: https://learn-mcp-step-18.fde-hackathon-second.workers.dev/mcp
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download production build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: step-18-production-build-${{ github.sha }}
+          path: step-18-deploy-and-test
+
+      - name: Assert production worker.config.json target before deploy
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const cfg = JSON.parse(fs.readFileSync('.cloudflare/output/v1/workers/default/worker.config.json', 'utf8'));
+            if (cfg.name !== 'learn-mcp-step-18' || cfg.env?.ENVIRONMENT?.value !== 'production') {
+              throw new Error('SAFETY ABORT: refusing to deploy non-production artifact to production: ' + cfg.name);
+            }
+          "
+
+      - name: Deploy prebuilt production Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npm run deploy:production
