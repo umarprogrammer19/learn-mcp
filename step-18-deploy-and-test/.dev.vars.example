@@ -8,7 +8,7 @@ PASSWORD_KDF_HMAC_SECRET=replace-with-a-fresh-32-byte-base64url-secret
 SHARED_DATABASE_URL=postgresql://mcp_connector:password@ep-shared-pooler.region.aws.neon.tech/neondb?sslmode=require
 ENTERPRISE_DATABASE_URL=postgresql://mcp_connector:password@ep-enterprise-pooler.region.aws.neon.tech/neondb?sslmode=require
 
-# Local dev / migration / seeding variables
+# Local dev / seeding variables
 ENVIRONMENT=development
 BETTER_AUTH_URL=http://localhost:8787
 CIMD_RELAY_URL=https://step-04-cimd-node-relay.onrender.com/v1/nonproduction/fetch
