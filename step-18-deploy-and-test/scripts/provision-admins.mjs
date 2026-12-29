@@ -114,16 +114,26 @@ function promptHidden(promptText) {
 }
 
 async function getCloudflareTokenAndAccount() {
-  const cfgPath = path.join(os.homedir(), ".config/cloudflare/config/second-account.json");
-  const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-  const token = cfg.oauth_token;
-  if (!token) throw new Error("Cloudflare CLI oauth_token not found. Run npx cf auth login first.");
+  let token = process.env.CLOUDFLARE_API_TOKEN?.trim() || "";
+  if (!token) {
+    const cfgPath = path.join(os.homedir(), ".config/cloudflare/config/second-account.json");
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    token = typeof cfg.oauth_token === "string" ? cfg.oauth_token.trim() : "";
+  }
+  if (!token) {
+    throw new Error("Cloudflare token not found. Set CLOUDFLARE_API_TOKEN or run npx cf auth login --profile second-account.");
+  }
+
+  const configuredAccountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim() || "";
+  if (configuredAccountId) {
+    return { token, accountId: configuredAccountId };
+  }
 
   const res = await fetch("https://api.cloudflare.com/client/v4/accounts?per_page=5", {
     headers: { Authorization: `Bearer ${token}` },
   });
   const json = await res.json();
-  const accountId = json.result?.[0]?.id;
+  const accountId = typeof json.result?.[0]?.id === "string" ? json.result[0].id.trim() : "";
   if (!res.ok || !json.success || !accountId) {
     throw new Error(`Failed to resolve Cloudflare account ID (${res.status}).`);
   }
