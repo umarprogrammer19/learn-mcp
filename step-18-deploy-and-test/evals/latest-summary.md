@@ -1,6 +1,6 @@
 # Step 18 Eval Results Summary
 
-- **Generated:** 2026-12-28T18:30:49.281Z
+- **Generated:** 2026-12-29T16:53:29.886Z
 - **Stage 1 (Dataset validation):** PASS (30/30 prompts)
 - **Stage 2 (Deterministic tool/argument/widget checks):** PASS (30/30)
 - **Stage 3 (Gemini API model evaluation):** SKIPPED — --validate-only requested; live Stage 3 model evaluation skipped.

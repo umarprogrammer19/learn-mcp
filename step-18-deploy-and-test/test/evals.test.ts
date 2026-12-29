@@ -114,26 +114,19 @@ describe("Step 18 hardening: eval gate SSE, pagination, and threshold safeguards
     ).rejects.toThrow(/id mismatch/);
   });
 
-  it("follows tools/list nextCursor pagination across multiple pages and rejects loops or malformed payloads", async () => {
-    const seenAuth: string[] = [];
-    const seenSessions: Array<string | null> = [];
+  it("uses 2026-07-28 modern headers and _meta envelope, follows tools/list pagination, and rejects loops or malformed payloads", async () => {
+    const seenHeaders: Array<Record<string, string>> = [];
+    const seenMethods: string[] = [];
+    const seenMetas: Array<unknown> = [];
     const seenCursors: Array<string | undefined> = [];
 
     const pagedFetcher: typeof fetch = async (_input, init) => {
       const headers = init?.headers as Record<string, string>;
       const body = JSON.parse(String(init?.body));
-      seenAuth.push(headers.authorization);
-      seenSessions.push(headers["mcp-session-id"] ?? null);
+      seenHeaders.push(headers);
+      seenMethods.push(body.method);
+      seenMetas.push(body.params?._meta);
 
-      if (body.method === "initialize") {
-        return new Response(
-          JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2026-07-28" } }),
-          { headers: { "content-type": "application/json", "mcp-session-id": "sess-18" } },
-        );
-      }
-      if (body.method === "notifications/initialized") {
-        return new Response("", { status: 202 });
-      }
       if (body.method === "tools/list") {
         seenCursors.push(body.params?.cursor);
         if (!body.params?.cursor) {
@@ -146,7 +139,7 @@ describe("Step 18 hardening: eval gate SSE, pagination, and threshold safeguards
                 nextCursor: "page-2",
               },
             }),
-            { headers: { "content-type": "application/json" } },
+            { headers: { "content-type": "application/json", "mcp-session-id": "sess-18" } },
           );
         }
         return new Response(
@@ -169,19 +162,27 @@ describe("Step 18 hardening: eval gate SSE, pagination, and threshold safeguards
       pagedFetcher,
     );
     expect(tools.map((t: { name: string }) => t.name)).toEqual(["list_orders", "get_sales_summary"]);
-    expect(seenAuth.every((a) => a === "Bearer staging-tok")).toBe(true);
-    expect(seenSessions.slice(1).every((s) => s === "sess-18")).toBe(true);
+    expect(seenMethods).toEqual(["tools/list", "tools/list"]);
     expect(seenCursors).toEqual([undefined, "page-2"]);
+    for (const h of seenHeaders) {
+      expect(h.authorization).toBe("Bearer staging-tok");
+      expect(h["content-type"]).toBe("application/json");
+      expect(h.accept).toBe("application/json, text/event-stream");
+      expect(h["mcp-protocol-version"]).toBe("2026-07-28");
+      expect(h["mcp-method"]).toBe("tools/list");
+    }
+    expect(seenHeaders[1]["mcp-session-id"]).toBe("sess-18");
+    for (const meta of seenMetas) {
+      expect(meta).toEqual({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": { name: "step-18-eval-gate", version: "1.0.0" },
+        "io.modelcontextprotocol/clientCapabilities": {},
+      });
+    }
 
     // Cursor loop must fail closed
     const loopFetcher: typeof fetch = async (_input, init) => {
       const body = JSON.parse(String(init?.body));
-      if (body.method === "initialize") {
-        return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: {} }), {
-          headers: { "content-type": "application/json" },
-        });
-      }
-      if (body.method === "notifications/initialized") return new Response("", { status: 202 });
       return new Response(
         JSON.stringify({
           jsonrpc: "2.0",
@@ -202,12 +203,6 @@ describe("Step 18 hardening: eval gate SSE, pagination, and threshold safeguards
     // Malformed tools/list payloads must fail closed
     const malformedFetcher: typeof fetch = async (_input, init) => {
       const body = JSON.parse(String(init?.body));
-      if (body.method === "initialize") {
-        return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: {} }), {
-          headers: { "content-type": "application/json" },
-        });
-      }
-      if (body.method === "notifications/initialized") return new Response("", { status: 202 });
       return new Response(
         JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ description: "no name" }] } }),
         { headers: { "content-type": "application/json" } },

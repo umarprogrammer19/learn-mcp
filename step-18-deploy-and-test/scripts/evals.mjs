@@ -3,6 +3,8 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const MAX_TOOL_LIST_PAGES = 50;
+const MCP_PROTOCOL_VERSION = "2026-07-28";
+const EVAL_CLIENT_INFO = { name: "step-18-eval-gate", version: "1.0.0" };
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 const ROOT = resolve(import.meta.dirname ?? ".", "..");
 const PROMPTS_PATH = resolve(ROOT, "evals/prompts.json");
@@ -223,10 +225,14 @@ export async function parseMcpJsonOrSse(response, expectedId = undefined) {
 
 async function postMcpRpc(mcpUrl, bearerToken, sessionId, payload, fetcher = fetch) {
   const headers = {
+    authorization: `Bearer ${bearerToken}`,
     "content-type": "application/json",
     accept: "application/json, text/event-stream",
-    authorization: `Bearer ${bearerToken}`,
+    "mcp-protocol-version": MCP_PROTOCOL_VERSION,
   };
+  if (payload.id !== undefined && typeof payload.method === "string") {
+    headers["mcp-method"] = payload.method;
+  }
   if (sessionId) headers["mcp-session-id"] = sessionId;
 
   const response = await fetcher(mcpUrl, {
@@ -245,9 +251,9 @@ async function postMcpRpc(mcpUrl, bearerToken, sessionId, payload, fetcher = fet
 
 /**
  * Fetches live tool definitions (`name`, `description`, `inputSchema`) from the
- * staging MCP server using standard Streamable HTTP `tools/list`, following
- * `nextCursor` pagination with cycle protection. Never falls back to hardcoded
- * stub descriptions.
+ * staging MCP server using the stateless 2026-07-28 Streamable HTTP wire format
+ * (matching scripts/verify-live.mjs), following `nextCursor` pagination with
+ * cycle protection. Never falls back to hardcoded stub descriptions.
  */
 export async function fetchLiveMcpToolCatalog(mcpUrl, bearerToken, fetcher = fetch) {
   const parsedUrl = new URL(mcpUrl);
@@ -255,56 +261,36 @@ export async function fetchLiveMcpToolCatalog(mcpUrl, bearerToken, fetcher = fet
     throw new Error("MCP_EVAL_URL must use HTTPS (or loopback HTTP for local testing).");
   }
 
-  const init = await postMcpRpc(
-    mcpUrl,
-    bearerToken,
-    null,
-    {
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: {
-        protocolVersion: "2026-07-28",
-        capabilities: {},
-        clientInfo: { name: "step-18-eval-gate", version: "1.0.0" },
-      },
-    },
-    fetcher,
-  );
-  if (init.body?.error) {
-    throw new Error(`Staging MCP initialize failed: ${init.body.error.message ?? "unknown error"}`);
-  }
-
-  await postMcpRpc(
-    mcpUrl,
-    bearerToken,
-    init.sessionId,
-    {
-      jsonrpc: "2.0",
-      method: "notifications/initialized",
-    },
-    fetcher,
-  ).catch(() => {});
+  const modernMeta = {
+    "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
+    "io.modelcontextprotocol/clientInfo": EVAL_CLIENT_INFO,
+    "io.modelcontextprotocol/clientCapabilities": {},
+  };
 
   const allTools = [];
   const seenCursors = new Set();
   const seenToolNames = new Set();
+  let sessionId = null;
   let cursor = undefined;
-  let requestId = 2;
+  let requestId = 1;
 
   for (let page = 0; page < MAX_TOOL_LIST_PAGES; page += 1) {
     const listed = await postMcpRpc(
       mcpUrl,
       bearerToken,
-      init.sessionId,
+      sessionId,
       {
         jsonrpc: "2.0",
         id: requestId++,
         method: "tools/list",
-        params: cursor === undefined ? {} : { cursor },
+        params: {
+          ...(cursor === undefined ? {} : { cursor }),
+          _meta: modernMeta,
+        },
       },
       fetcher,
     );
+    sessionId = listed.sessionId;
     if (listed.body?.error) {
       throw new Error(`Staging MCP tools/list failed: ${listed.body.error.message ?? "unknown error"}`);
     }
