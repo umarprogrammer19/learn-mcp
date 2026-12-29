@@ -6,6 +6,11 @@ const MAX_TOOL_LIST_PAGES = 50;
 const MCP_PROTOCOL_VERSION = "2026-07-28";
 const EVAL_CLIENT_INFO = { name: "step-18-eval-gate", version: "1.0.0" };
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_GEMINI_REQUEST_DELAY_MS = 4500;
+const GEMINI_MAX_RETRIES = 3; // 4 total attempts per evaluation
+const GEMINI_RETRY_BASE_DELAY_MS = 1000;
+const GEMINI_MAX_RETRY_DELAY_MS = 60_000; // upper bound for backoff and Retry-After waits
+const RETRYABLE_GEMINI_STATUSES = new Set([429, 503]);
 const ROOT = resolve(import.meta.dirname ?? ".", "..");
 const PROMPTS_PATH = resolve(ROOT, "evals/prompts.json");
 const RESULTS_JSON_PATH = resolve(ROOT, "evals/latest-results.json");
@@ -389,6 +394,66 @@ function redactSecret(text, secret) {
   return text.split(secret).join("[REDACTED]");
 }
 
+function resolveGeminiRequestDelayMs(rawValue = process.env.GEMINI_REQUEST_DELAY_MS) {
+  if (rawValue === undefined || rawValue === null) return DEFAULT_GEMINI_REQUEST_DELAY_MS;
+  if (typeof rawValue === "number") {
+    if (!Number.isFinite(rawValue) || !Number.isInteger(rawValue) || rawValue < 0) {
+      throw new Error(
+        `Invalid GEMINI_REQUEST_DELAY_MS '${String(rawValue)}': must be a non-negative integer (milliseconds).`,
+      );
+    }
+    return rawValue;
+  }
+  const trimmed = String(rawValue).trim();
+  if (trimmed === "") return DEFAULT_GEMINI_REQUEST_DELAY_MS;
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `Invalid GEMINI_REQUEST_DELAY_MS '${trimmed}': must be a non-negative integer (milliseconds).`,
+    );
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || !Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new Error(
+      `Invalid GEMINI_REQUEST_DELAY_MS '${trimmed}': must be a non-negative finite integer (milliseconds).`,
+    );
+  }
+  return parsed;
+}
+
+function parseRetryAfterMs(
+  headerValue,
+  nowMs = Date.now(),
+  maxDelayMs = GEMINI_MAX_RETRY_DELAY_MS,
+) {
+  if (typeof headerValue !== "string") return null;
+  const trimmed = headerValue.trim();
+  if (trimmed === "") return null;
+
+  if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isFinite(seconds) || seconds < 0) return null;
+    return Math.min(maxDelayMs, Math.max(0, Math.ceil(seconds * 1000)));
+  }
+
+  const targetMs = Date.parse(trimmed);
+  if (!Number.isFinite(targetMs)) return null;
+  return Math.min(maxDelayMs, Math.max(0, targetMs - nowMs));
+}
+
+function computeRetryDelayMs(
+  attemptIndex,
+  retryAfterHeader,
+  nowMs,
+  baseDelayMs = GEMINI_RETRY_BASE_DELAY_MS,
+  maxDelayMs = GEMINI_MAX_RETRY_DELAY_MS,
+) {
+  const retryAfterMs = parseRetryAfterMs(retryAfterHeader, nowMs, maxDelayMs);
+  if (retryAfterMs !== null) return retryAfterMs;
+  return Math.min(maxDelayMs, baseDelayMs * 2 ** attemptIndex);
+}
+
+const defaultSleep = (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+
 export async function runModelChoiceEval(
   prompts,
   apiKey,
@@ -398,6 +463,14 @@ export async function runModelChoiceEval(
 ) {
   const model = (options.model ?? process.env.GEMINI_MODEL)?.trim() || DEFAULT_GEMINI_MODEL;
   const fetcher = options.fetcher ?? fetch;
+  const sleep = options.sleep ?? defaultSleep;
+  const now = options.now ?? Date.now;
+  const requestDelayMs = resolveGeminiRequestDelayMs(
+    options.requestDelayMs !== undefined ? options.requestDelayMs : process.env.GEMINI_REQUEST_DELAY_MS,
+  );
+  const maxRetries = options.maxRetries ?? GEMINI_MAX_RETRIES;
+  const baseRetryDelayMs = options.baseRetryDelayMs ?? GEMINI_RETRY_BASE_DELAY_MS;
+  const maxRetryDelayMs = options.maxRetryDelayMs ?? GEMINI_MAX_RETRY_DELAY_MS;
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const functionDeclarations = toolCatalog.map((tool) => ({
     name: tool.name,
@@ -406,32 +479,68 @@ export async function runModelChoiceEval(
   }));
 
   const results = [];
-  for (const item of prompts) {
+  for (let i = 0; i < prompts.length; i += 1) {
+    const item = prompts[i];
+    if (i > 0 && requestDelayMs > 0) {
+      await sleep(requestDelayMs);
+    }
+
+    const body = JSON.stringify({
+      systemInstruction: {
+        parts: [
+          {
+            text: "You are evaluating MCP tool selection. Choose the single most appropriate tool and arguments for the user request, or ask for clarification when required arguments are missing.",
+          },
+        ],
+      },
+      tools: [{ functionDeclarations }],
+      contents: [{ role: "user", parts: [{ text: item.prompt }] }],
+      generationConfig: {
+        maxOutputTokens: 512,
+        temperature: 0,
+      },
+    });
+
     try {
-      const res = await fetcher(endpoint, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [
-              {
-                text: "You are evaluating MCP tool selection. Choose the single most appropriate tool and arguments for the user request, or ask for clarification when required arguments are missing.",
-              },
-            ],
+      let res;
+      let attempts = 0;
+      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+        attempts = attempt + 1;
+        res = await fetcher(endpoint, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-goog-api-key": apiKey,
           },
-          tools: [{ functionDeclarations }],
-          contents: [{ role: "user", parts: [{ text: item.prompt }] }],
-          generationConfig: {
-            maxOutputTokens: 512,
-            temperature: 0,
-          },
-        }),
-      });
+          body,
+        });
+        if (RETRYABLE_GEMINI_STATUSES.has(res.status) && attempt < maxRetries) {
+          const retryAfter = res.headers?.get?.("retry-after") ?? null;
+          await res.body?.cancel?.().catch(() => {});
+          const waitMs = computeRetryDelayMs(
+            attempt,
+            retryAfter,
+            now(),
+            baseRetryDelayMs,
+            maxRetryDelayMs,
+          );
+          await sleep(waitMs);
+          continue;
+        }
+        break;
+      }
+
       if (!res.ok) {
-        results.push({ id: item.id, status: "FAIL", reason: `Gemini HTTP ${res.status}` });
+        const retrySuffix =
+          RETRYABLE_GEMINI_STATUSES.has(res.status) && attempts > 1
+            ? ` (after ${attempts - 1} retries)`
+            : "";
+        results.push({
+          id: item.id,
+          status: "FAIL",
+          attempts,
+          reason: `Gemini HTTP ${res.status}${retrySuffix}`,
+        });
         continue;
       }
       const data = await res.json();
@@ -448,6 +557,7 @@ export async function runModelChoiceEval(
         id: item.id,
         chosenTool: chosen,
         status: toolMatch ? "PASS" : "FAIL",
+        attempts,
         reason: toolMatch
           ? "Matched expected tool"
           : `Expected ${item.expectedTools.join("|")}, got ${chosen ?? "none"}`,
@@ -467,6 +577,8 @@ export async function runModelChoiceEval(
     model,
     toolSource: mcpUrl,
     toolCount: toolCatalog.length,
+    requestDelayMs,
+    maxRetries,
     passed: results.filter((r) => r.status === "PASS").length,
     total: results.length,
     results,
@@ -586,7 +698,7 @@ async function main() {
   }
 }
 
-export { DEFAULT_GEMINI_MODEL, parseCliArgs };
+export { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_REQUEST_DELAY_MS, GEMINI_MAX_RETRIES, GEMINI_MAX_RETRY_DELAY_MS, parseCliArgs, parseRetryAfterMs, resolveGeminiRequestDelayMs };
 
 const isEntrypoint =
   Boolean(process.argv?.[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;

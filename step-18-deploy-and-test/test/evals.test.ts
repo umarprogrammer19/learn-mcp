@@ -4,7 +4,7 @@ import { TOOL_SCOPES } from "../src/security";
 import { WIDGET_URIS } from "../src/widgets";
 import { EVENTS_RECENT_RESOURCE_URI } from "../src/events";
 // @ts-expect-error scripts/evals.mjs is plain ESM without a declaration file.
-import { DEFAULT_GEMINI_MODEL, fetchLiveMcpToolCatalog, parseCliArgs, parseMcpJsonOrSse, resolveMinimumPassThreshold, runModelChoiceEval } from "../scripts/evals.mjs";
+import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_REQUEST_DELAY_MS, GEMINI_MAX_RETRIES, GEMINI_MAX_RETRY_DELAY_MS, fetchLiveMcpToolCatalog, parseCliArgs, parseMcpJsonOrSse, parseRetryAfterMs, resolveGeminiRequestDelayMs, resolveMinimumPassThreshold, runModelChoiceEval } from "../scripts/evals.mjs";
 
 const ALLOWED_RESOURCES = new Set<string>([
   ...Object.values(WIDGET_URIS),
@@ -305,7 +305,7 @@ describe("Step 18 hardening: eval gate SSE, pagination, and threshold safeguards
         },
       ],
       "https://learn-mcp-step-18-staging.fde-hackathon-second.workers.dev/mcp",
-      { fetcher: geminiFetcher },
+      { fetcher: geminiFetcher, requestDelayMs: 0 },
     );
 
     expect(evalOut.provider).toBe("gemini");
@@ -344,5 +344,237 @@ describe("Step 18 hardening: eval gate SSE, pagination, and threshold safeguards
     expect(errorOut.results[0].status).toBe("FAIL");
     expect(errorOut.results[0].reason.includes(fakeKey)).toBe(false);
     expect(errorOut.results[0].reason).toContain("[REDACTED]");
+  });
+
+  it("validates GEMINI_REQUEST_DELAY_MS default, custom, and invalid values", () => {
+    expect(DEFAULT_GEMINI_REQUEST_DELAY_MS).toBe(4500);
+    expect(resolveGeminiRequestDelayMs(undefined)).toBe(4500);
+    expect(resolveGeminiRequestDelayMs("")).toBe(4500);
+    expect(resolveGeminiRequestDelayMs("   ")).toBe(4500);
+    expect(resolveGeminiRequestDelayMs("0")).toBe(0);
+    expect(resolveGeminiRequestDelayMs("2500")).toBe(2500);
+    expect(resolveGeminiRequestDelayMs(6000)).toBe(6000);
+
+    for (const bad of ["-1", "-100", "1.5", 1.5, Number.NaN, Number.POSITIVE_INFINITY, "abc", "100ms", "1e3"]) {
+      expect(() => resolveGeminiRequestDelayMs(bad)).toThrow(/Invalid GEMINI_REQUEST_DELAY_MS/);
+    }
+  });
+
+  it("paces requests between evaluations and never before the first request", async () => {
+    const events: string[] = [];
+    const sleepCalls: number[] = [];
+    const evalPrompts = [
+      { id: "eval-01", prompt: "List orders", expectedTools: ["list_orders"], requiresClarification: false },
+      { id: "eval-02", prompt: "Show orders", expectedTools: ["list_orders"], requiresClarification: false },
+      { id: "eval-03", prompt: "Recent orders", expectedTools: ["list_orders"], requiresClarification: false },
+    ];
+    const okTool = () =>
+      new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ functionCall: { name: "list_orders", args: {} } }] } }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+
+    // Default delay (4500ms) applies between prompts 1->2 and 2->3 only
+    const defaultOut = await runModelChoiceEval(
+      evalPrompts,
+      "synthetic-key",
+      [{ name: "list_orders", description: "List orders", input_schema: { type: "object" } }],
+      "https://learn-mcp-step-18-staging.fde-hackathon-second.workers.dev/mcp",
+      {
+        fetcher: async () => {
+          events.push("fetch");
+          return okTool();
+        },
+        sleep: async (ms: number) => {
+          events.push(`sleep:${ms}`);
+          sleepCalls.push(ms);
+        },
+      },
+    );
+
+    expect(defaultOut.requestDelayMs).toBe(4500);
+    expect(defaultOut.passed).toBe(3);
+    expect(events).toEqual(["fetch", "sleep:4500", "fetch", "sleep:4500", "fetch"]);
+    expect(sleepCalls).toEqual([4500, 4500]);
+
+    // Custom delay override
+    const customSleeps: number[] = [];
+    await runModelChoiceEval(
+      evalPrompts.slice(0, 2),
+      "synthetic-key",
+      [{ name: "list_orders", description: "List orders", input_schema: { type: "object" } }],
+      "https://learn-mcp-step-18-staging.fde-hackathon-second.workers.dev/mcp",
+      {
+        requestDelayMs: 1200,
+        fetcher: async () => okTool(),
+        sleep: async (ms: number) => {
+          customSleeps.push(ms);
+        },
+      },
+    );
+    expect(customSleeps).toEqual([1200]);
+
+    // Invalid delay fails before calling fetch
+    let fetchCalled = false;
+    await expect(
+      runModelChoiceEval(
+        evalPrompts.slice(0, 1),
+        "synthetic-key",
+        [{ name: "list_orders", description: "List orders", input_schema: { type: "object" } }],
+        "https://learn-mcp-step-18-staging.fde-hackathon-second.workers.dev/mcp",
+        {
+          requestDelayMs: -50,
+          fetcher: async () => {
+            fetchCalled = true;
+            return okTool();
+          },
+        },
+      ),
+    ).rejects.toThrow(/Invalid GEMINI_REQUEST_DELAY_MS/);
+    expect(fetchCalled).toBe(false);
+  });
+
+  it("retries HTTP 429 and 503 with bounded backoff and Retry-After seconds/HTTP-date support", async () => {
+    const fixedNow = Date.parse("2026-12-29T12:00:00.000Z");
+    const httpDateHeader = new Date(fixedNow + 4000).toUTCString();
+    const pastHttpDateHeader = new Date(fixedNow - 5000).toUTCString();
+
+    expect(GEMINI_MAX_RETRIES).toBe(3);
+    expect(parseRetryAfterMs("5", fixedNow)).toBe(5000);
+    expect(parseRetryAfterMs("1.2", fixedNow)).toBe(1200);
+    expect(parseRetryAfterMs("999", fixedNow)).toBe(GEMINI_MAX_RETRY_DELAY_MS);
+    expect(parseRetryAfterMs("-5", fixedNow)).toBeNull();
+    expect(parseRetryAfterMs(httpDateHeader, fixedNow)).toBe(4000);
+    expect(parseRetryAfterMs(pastHttpDateHeader, fixedNow)).toBe(0);
+    expect(parseRetryAfterMs("not-a-valid-header", fixedNow)).toBeNull();
+
+    const okResponse = () =>
+      new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ functionCall: { name: "list_orders", args: {} } }] } }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+
+    // 429 with Retry-After seconds -> succeeds on 2nd attempt
+    const sleeps429: number[] = [];
+    let attempt429 = 0;
+    const out429 = await runModelChoiceEval(
+      [{ id: "eval-01", prompt: "List orders", expectedTools: ["list_orders"], requiresClarification: false }],
+      "synthetic-key",
+      [{ name: "list_orders", description: "List orders", input_schema: { type: "object" } }],
+      "https://learn-mcp-step-18-staging.fde-hackathon-second.workers.dev/mcp",
+      {
+        requestDelayMs: 0,
+        now: () => fixedNow,
+        sleep: async (ms: number) => {
+          sleeps429.push(ms);
+        },
+        fetcher: async () => {
+          attempt429 += 1;
+          if (attempt429 === 1) {
+            return new Response("rate limited", { status: 429, headers: { "retry-after": "7" } });
+          }
+          return okResponse();
+        },
+      },
+    );
+    expect(out429.passed).toBe(1);
+    expect(out429.results[0].attempts).toBe(2);
+    expect(sleeps429).toEqual([7000]);
+
+    // 503 with HTTP-date then no header (exponential backoff) -> succeeds on 3rd attempt
+    const sleeps503: number[] = [];
+    let attempt503 = 0;
+    const out503 = await runModelChoiceEval(
+      [{ id: "eval-02", prompt: "List orders", expectedTools: ["list_orders"], requiresClarification: false }],
+      "synthetic-key",
+      [{ name: "list_orders", description: "List orders", input_schema: { type: "object" } }],
+      "https://learn-mcp-step-18-staging.fde-hackathon-second.workers.dev/mcp",
+      {
+        requestDelayMs: 0,
+        now: () => fixedNow,
+        sleep: async (ms: number) => {
+          sleeps503.push(ms);
+        },
+        fetcher: async () => {
+          attempt503 += 1;
+          if (attempt503 === 1) {
+            return new Response("unavailable", { status: 503, headers: { "retry-after": httpDateHeader } });
+          }
+          if (attempt503 === 2) {
+            return new Response("unavailable", { status: 503 });
+          }
+          return okResponse();
+        },
+      },
+    );
+    expect(out503.passed).toBe(1);
+    expect(out503.results[0].attempts).toBe(3);
+    expect(sleeps503).toEqual([4000, 2000]);
+  });
+
+  it("stops after max retries with clear HTTP status and does not retry unrelated errors or malformed JSON", async () => {
+    // Retry exhaustion: 4 total attempts (1 initial + 3 retries)
+    const exhaustionSleeps: number[] = [];
+    let exhaustionAttempts = 0;
+    const exhaustedOut = await runModelChoiceEval(
+      [{ id: "eval-01", prompt: "List orders", expectedTools: ["list_orders"], requiresClarification: false }],
+      "synthetic-key",
+      [{ name: "list_orders", description: "List orders", input_schema: { type: "object" } }],
+      "https://learn-mcp-step-18-staging.fde-hackathon-second.workers.dev/mcp",
+      {
+        requestDelayMs: 0,
+        sleep: async (ms: number) => {
+          exhaustionSleeps.push(ms);
+        },
+        fetcher: async () => {
+          exhaustionAttempts += 1;
+          return new Response("rate limited", { status: 429 });
+        },
+      },
+    );
+    expect(exhaustionAttempts).toBe(4);
+    expect(exhaustionSleeps).toEqual([1000, 2000, 4000]);
+    expect(exhaustedOut.passed).toBe(0);
+    expect(exhaustedOut.results[0].status).toBe("FAIL");
+    expect(exhaustedOut.results[0].attempts).toBe(4);
+    expect(exhaustedOut.results[0].reason).toBe("Gemini HTTP 429 (after 3 retries)");
+
+    // Non-retryable HTTP errors (400, 500) and malformed JSON fail on first attempt
+    const badSleeps: number[] = [];
+    let badCalls = 0;
+    const responses = [
+      new Response("bad request", { status: 400 }),
+      new Response("server error", { status: 500 }),
+      new Response("not-json", { status: 200, headers: { "content-type": "application/json" } }),
+    ];
+    const nonRetryOut = await runModelChoiceEval(
+      [
+        { id: "eval-01", prompt: "One", expectedTools: ["list_orders"], requiresClarification: false },
+        { id: "eval-02", prompt: "Two", expectedTools: ["list_orders"], requiresClarification: false },
+        { id: "eval-03", prompt: "Three", expectedTools: ["list_orders"], requiresClarification: false },
+      ],
+      "synthetic-key",
+      [{ name: "list_orders", description: "List orders", input_schema: { type: "object" } }],
+      "https://learn-mcp-step-18-staging.fde-hackathon-second.workers.dev/mcp",
+      {
+        requestDelayMs: 0,
+        sleep: async (ms: number) => {
+          badSleeps.push(ms);
+        },
+        fetcher: async () => responses[badCalls++],
+      },
+    );
+    expect(badCalls).toBe(3);
+    expect(badSleeps).toEqual([]);
+    expect(nonRetryOut.passed).toBe(0);
+    expect(nonRetryOut.results[0].reason).toBe("Gemini HTTP 400");
+    expect(nonRetryOut.results[0].attempts).toBe(1);
+    expect(nonRetryOut.results[1].reason).toBe("Gemini HTTP 500");
+    expect(nonRetryOut.results[1].attempts).toBe(1);
+    expect(nonRetryOut.results[2].status).toBe("FAIL");
   });
 });
