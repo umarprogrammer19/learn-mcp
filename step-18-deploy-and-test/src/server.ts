@@ -444,7 +444,7 @@ export function createServer(
     {
       title: "Answer business question",
       description:
-        "Answer one of ten predefined sales questions for the signed-in user's organization using fixed, parameterized SQL against the normalized Neon tables. Never accepts raw SQL.",
+        "Answer one of ten predefined sales questions for the signed-in user's organization using fixed, parameterized SQL against normalized sales tables. Use this tool for specific predefined business questions such as top products, best customers, repeat customers, average order value, and customer summaries. For monthly or yearly sales performance, time-series trends, charts, date-range analysis, or grouped revenue breakdowns, prefer get_sales_summary. Never accepts raw SQL.",
       inputSchema: z.object({
         question: BusinessQuestionSchema.describe(
           "Predefined business question to answer from your organization's normalized sales data.",
